@@ -33,7 +33,8 @@ const state = {
   authMode: "login",
   managedStandId: null,
   entrepreneurs: [],
-  rateData: null
+  rateData: null,
+  lastReport: null
 };
 
 let syncing = false;
@@ -403,6 +404,26 @@ function dataTable({ columns, rows, foot = null, empty = "Aún no hay datos." })
     </div>`;
 }
 
+// Campo de contraseña con botón para mostrarla u ocultarla (cambia el type entre password y text).
+function passwordInput(name, autocomplete, extra = "") {
+  return `
+    <div class="pass-wrap">
+      <input name="${name}" type="password" autocomplete="${autocomplete}" required ${extra}>
+      <button type="button" class="ghost pass-toggle" data-toggle-pass aria-label="Mostrar contraseña" aria-pressed="false">Ver</button>
+    </div>`;
+}
+
+function bindPasswordToggles(scope = app) {
+  scope.querySelectorAll("[data-toggle-pass]").forEach((button) => button.addEventListener("click", () => {
+    const input = button.closest(".pass-wrap").querySelector("input");
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    button.textContent = show ? "Ocultar" : "Ver";
+    button.setAttribute("aria-label", show ? "Ocultar contraseña" : "Mostrar contraseña");
+    button.setAttribute("aria-pressed", String(show));
+  }));
+}
+
 function standInitial(name) {
   return escapeHtml((String(name || "?").trim()[0] || "?").toUpperCase());
 }
@@ -482,12 +503,12 @@ async function loginView() {
             <label>Nombre de tu stand<input name="standName" required maxlength="60"></label>
             <label>Teléfono (opcional)<input name="phone" type="tel" autocomplete="tel" maxlength="30"></label>
             <label>Correo<input name="email" type="email" autocomplete="email" required></label>
-            <label>Contraseña (mínimo 6 caracteres)<input name="password" type="password" autocomplete="new-password" minlength="6" required></label>
+            <label>Contraseña (mínimo 6 caracteres)${passwordInput("password", "new-password", 'minlength="6"')}</label>
             <button class="primary">Crear cuenta y empezar</button>
           </form>` : `
           <form id="loginForm" class="form-grid">
             <label>Correo<input name="email" type="email" autocomplete="username" required></label>
-            <label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label>
+            <label>Contraseña${passwordInput("password", "current-password")}</label>
             <button class="primary">Entrar</button>
           </form>`}
         <p class="small">Iniciar sesión necesita internet. Una vez dentro, puedes seguir vendiendo sin conexión.</p>
@@ -509,6 +530,7 @@ async function loginView() {
 
   bindCarousel();
   bindMediaFallback();
+  bindPasswordToggles();
   app.querySelectorAll("[data-auth]").forEach((button) => button.addEventListener("click", () => {
     state.authMode = button.dataset.auth;
     render();
@@ -776,19 +798,38 @@ function bindInventory(standId) {
 
 /* ---------- cierre / ventas ---------- */
 
+const PAYMENT_METHODS = {
+  pago_movil: { label: "Pago móvil", className: "pm" },
+  divisas: { label: "Divisas", className: "fx" },
+  efectivo: { label: "Efectivo", className: "cash" }
+};
+
 function paymentLabel(method) {
-  return { efectivo: "Efectivo", pago_movil: "Pago móvil", divisas: "Divisas" }[method] || method;
+  return PAYMENT_METHODS[method]?.label || method;
 }
 
-// Tabla de dinero por categoría (destino o método), con fila de totales.
-function moneyTable(bucket, { label, total, labeler = (value) => value, empty }) {
+function paymentPill(method) {
+  const info = PAYMENT_METHODS[method] || { label: method, className: "" };
+  return `<span class="pill ${info.className}">${escapeHtml(info.label)}</span>`;
+}
+
+// Lista de dinero por categoría (destino o método) con barra de proporción: se lee de un vistazo.
+function moneyBars(bucket, { total, labeler = (value) => value, pill = false, empty }) {
   const rows = Object.entries(bucket || {}).sort((a, b) => b[1].totalUsd - a[1].totalUsd);
-  return dataTable({
-    columns: [{ label }, { label: "Ventas", num: true }, { label: "USD", num: true }, { label: "Bs", num: true }],
-    rows: rows.map(([key, summary]) => [escapeHtml(labeler(key)), summary.salesCount, `$ ${money(summary.totalUsd)}`, `Bs ${money(summary.totalBs)}`]),
-    foot: ["Total", total.salesCount, `$ ${money(total.totalUsd)}`, `Bs ${money(total.totalBs)}`],
-    empty
-  });
+  if (rows.length === 0) return `<p class="small empty">${empty}</p>`;
+  const max = Math.max(...rows.map(([, summary]) => summary.totalUsd), 0.0001);
+  return `
+    <div class="bars">
+      ${rows.map(([key, summary]) => `
+        <div class="bar-row">
+          <div class="bar-head">
+            <span class="bar-label">${pill ? paymentPill(key) : escapeHtml(labeler(key))}</span>
+            <span class="bar-value"><strong>$ ${money(summary.totalUsd)}</strong> <span class="small">· Bs ${money(summary.totalBs)}</span></span>
+          </div>
+          <div class="bar-track"><div class="bar-fill ${pill ? PAYMENT_METHODS[key]?.className || "" : "fx"}" style="width:${Math.max(3, (summary.totalUsd / max) * 100)}%"></div></div>
+          <div class="small">${summary.salesCount} venta${summary.salesCount === 1 ? "" : "s"}${total.totalUsd > 0 ? ` · ${Math.round((summary.totalUsd / total.totalUsd) * 100)}% del total` : ""}</div>
+        </div>`).join("")}
+    </div>`;
 }
 
 function closingHtml(reports, { standId = null } = {}) {
@@ -797,91 +838,98 @@ function closingHtml(reports, { standId = null } = {}) {
   const products = mine ? productsForStand(standId) : (state.snapshot?.products || []);
   const standNames = Object.fromEntries((state.snapshot?.stands || []).map((stand) => [stand.id, stand.name]));
   const noSales = "Aún no hay ventas sincronizadas.";
+  const average = general.salesCount ? general.totalUsd / general.salesCount : 0;
 
   const ledgerColumns = [
     { label: "Hora" },
     ...(mine ? [] : [{ label: "Stand" }]),
     { label: "Productos" },
     { label: "Pago" },
-    { label: "Dinero en" },
-    { label: "Ref." },
-    { label: "USD", num: true },
-    { label: "Bs", num: true }
+    { label: "Total", num: true }
   ];
 
   return `
-    <div class="kicker">${mine ? "MIS VENTAS" : "CIERRE DEL DÍA"}</div>
-    <h2>${mine ? "Así te va vendiendo" : "Terminó la locura. Esto fue lo que pasó."}</h2>
-    <div class="metrics">
-      <div class="metric"><span class="small">Ventas</span><strong>${general.salesCount}</strong></div>
-      <div class="metric"><span class="small">Total USD</span><strong>$ ${money(general.totalUsd)}</strong></div>
-      <div class="metric"><span class="small">Equivalente en Bs</span><strong>${money(general.totalBs)}</strong></div>
-      <div class="metric"><span class="small">Venta promedio</span><strong>$ ${money(general.salesCount ? general.totalUsd / general.salesCount : 0)}</strong></div>
+    <div class="section-head">
+      <div>
+        <div class="kicker">${mine ? "MIS VENTAS" : "CIERRE DEL DÍA"}</div>
+        <h2>${mine ? "Así te va vendiendo" : "Terminó la locura. Esto fue lo que pasó."}</h2>
+      </div>
+      <div class="actions"><button type="button" class="primary" id="pdfBtn">⬇ Descargar PDF del día</button></div>
+    </div>
+
+    <div class="metrics big">
+      <div class="metric m-cyan"><span class="small">Ventas</span><strong>${general.salesCount}</strong></div>
+      <div class="metric m-green"><span class="small">Total en USD</span><strong>$ ${money(general.totalUsd)}</strong></div>
+      <div class="metric m-orange"><span class="small">Equivalente en Bs</span><strong>Bs ${money(general.totalBs)}</strong></div>
+      <div class="metric m-violet"><span class="small">Venta promedio</span><strong>$ ${money(average)}</strong></div>
     </div>
 
     <div class="grid spaced-top">
-      <div class="col-6">
-        <h3>¿Dónde debería estar el dinero?</h3>
-        ${moneyTable(general.byDestination, { label: "Destino", total: general, empty: noSales })}
+      <div class="panel col-6">
+        <h3><span class="dot cyan"></span>Cómo pagaron</h3>
+        ${moneyBars(general.paymentTotals, { total: general, pill: true, empty: noSales })}
       </div>
-      <div class="col-6">
-        <h3>Cómo pagaron</h3>
-        ${moneyTable(general.paymentTotals, { label: "Método", total: general, labeler: paymentLabel, empty: noSales })}
+      <div class="panel col-6">
+        <h3><span class="dot green"></span>¿Dónde debería estar el dinero?</h3>
+        ${moneyBars(general.byDestination, { total: general, empty: noSales })}
       </div>
     </div>
 
-    <h3 class="spaced-top">Libro de ventas</h3>
-    ${dataTable({
-      columns: ledgerColumns,
-      rows: (reports.recentSales || []).map((sale) => [
-        escapeHtml(formatDateTime(sale.createdAt)),
-        ...(mine ? [] : [escapeHtml(sale.standName)]),
-        sale.items.map((item) => `${item.qty}× ${escapeHtml(item.name)}`).join(", "),
-        escapeHtml(paymentLabel(sale.method)),
-        escapeHtml(sale.destination),
-        sale.reference ? `<code>${escapeHtml(sale.reference)}</code>` : "—",
-        `$ ${money(sale.totalUsd)}`,
-        `Bs ${money(sale.totalBs)}`
-      ]),
-      empty: noSales
-    })}
+    ${mine ? "" : `
+      <div class="panel spaced-top">
+        <h3><span class="dot orange"></span>Por stand</h3>
+        ${dataTable({
+          columns: [
+            { label: "Stand" }, { label: "Ventas", num: true }, { label: "Pago móvil", num: true },
+            { label: "Divisas", num: true }, { label: "USD", num: true }, { label: "Bs", num: true }
+          ],
+          rows: reports.stands.map((stand) => [
+            `<strong>${escapeHtml(stand.standName)}</strong>`, stand.salesCount,
+            stand.byPayment.pago_movil || 0, stand.byPayment.divisas || 0,
+            `<strong class="money-usd">$ ${money(stand.totalUsd)}</strong>`, `Bs ${money(stand.totalBs)}`
+          ]),
+          foot: ["Total", general.salesCount, "", "", `$ ${money(general.totalUsd)}`, `Bs ${money(general.totalBs)}`],
+          empty: "Aún no hay stands."
+        })}
+      </div>`}
 
     <div class="grid spaced-top">
-      <div class="col-6">
-        <h3>Lo más vendido</h3>
+      <div class="panel col-6">
+        <h3><span class="dot violet"></span>Lo más vendido</h3>
         ${dataTable({
           columns: [{ label: "#", num: true }, { label: "Producto" }, { label: "Unidades", num: true }],
-          rows: (general.topProducts || []).slice(0, 8).map((product, index) => [index + 1, escapeHtml(product.name), product.qty]),
+          rows: (general.topProducts || []).slice(0, 8).map((product, index) => [index + 1, escapeHtml(product.name), `<strong>${product.qty}</strong>`]),
           empty: noSales
         })}
       </div>
-      <div class="col-6">
-        <h3>Inventario restante</h3>
+      <div class="panel col-6">
+        <h3><span class="dot cyan"></span>Inventario restante</h3>
         ${dataTable({
           columns: [{ label: "Producto" }, ...(mine ? [] : [{ label: "Stand" }]), { label: "Stock", num: true }],
           rows: products.map((product) => [
             escapeHtml(product.name),
             ...(mine ? [] : [escapeHtml(standNames[product.standId] || "")]),
-            product.stock === 0 ? '<span class="pill out">Agotado</span>' : product.stock
+            product.stock === 0 ? '<span class="pill out">Agotado</span>' : product.stock <= 3 ? `<span class="pill low">${product.stock}</span>` : product.stock
           ]),
           empty: "Sin productos."
         })}
       </div>
     </div>
-    ${mine ? "" : `
-      <h3 class="spaced-top">Por stand</h3>
+
+    <div class="panel spaced-top">
+      <h3><span class="dot green"></span>Libro de ventas</h3>
       ${dataTable({
-        columns: [
-          { label: "Stand" }, { label: "Ventas", num: true }, { label: "Efectivo", num: true }, { label: "Pago móvil", num: true },
-          { label: "Divisas", num: true }, { label: "USD", num: true }, { label: "Bs", num: true }
-        ],
-        rows: reports.stands.map((stand) => [
-          `<strong>${escapeHtml(stand.standName)}</strong>`, stand.salesCount, stand.byPayment.efectivo || 0,
-          stand.byPayment.pago_movil || 0, stand.byPayment.divisas || 0, `$ ${money(stand.totalUsd)}`, `Bs ${money(stand.totalBs)}`
+        columns: ledgerColumns,
+        rows: (reports.recentSales || []).map((sale) => [
+          escapeHtml(formatDateTime(sale.createdAt)),
+          ...(mine ? [] : [escapeHtml(sale.standName)]),
+          sale.items.map((item) => `${item.qty}× ${escapeHtml(item.name)}`).join(", "),
+          `${paymentPill(sale.method)}<div class="small">${escapeHtml(sale.destination)}${sale.reference ? ` · ref. <code>${escapeHtml(sale.reference)}</code>` : ""}</div>`,
+          `<strong class="money-usd">$ ${money(sale.totalUsd)}</strong><div class="small">Bs ${money(sale.totalBs)}</div>`
         ]),
-        foot: ["Total", general.salesCount, "", "", "", `$ ${money(general.totalUsd)}`, `Bs ${money(general.totalBs)}`],
-        empty: "Aún no hay stands."
-      })}`}
+        empty: noSales
+      })}
+    </div>
   `;
 }
 
@@ -891,11 +939,107 @@ async function loadClosing(standId = null) {
   try {
     const reports = await api("/api/reports");
     await refreshSnapshot();
+    state.lastReport = { reports, standId };
     target.innerHTML = closingHtml(reports, { standId });
+    target.querySelector("#pdfBtn")?.addEventListener("click", exportDailyPdf);
   } catch (error) {
     const local = state.history.length;
     target.innerHTML = `<div class="notice warn">${escapeHtml(error.message)} Las ventas se arman cuando vuelva la conexión${standId ? ` — en este equipo hay ${local} venta${local === 1 ? "" : "s"} guardada${local === 1 ? "" : "s"}` : ""}.</div>`;
   }
+}
+
+/* ---------- reporte PDF del día ---------- */
+
+// "2026-12-11" en hora local del equipo.
+function localDayKey(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function sumBy(sales, keyOf) {
+  const buckets = {};
+  for (const sale of sales) {
+    const key = keyOf(sale) || "Sin especificar";
+    const bucket = buckets[key] || { salesCount: 0, totalUsd: 0, totalBs: 0 };
+    bucket.salesCount += 1;
+    bucket.totalUsd += sale.totalUsd;
+    bucket.totalBs += sale.totalBs;
+    buckets[key] = bucket;
+  }
+  return Object.entries(buckets).sort((a, b) => b[1].totalUsd - a[1].totalUsd);
+}
+
+function exportDailyPdf() {
+  const last = state.lastReport;
+  if (!last) return notify("Espera a que carguen las ventas.", "bad");
+  const { reports, standId } = last;
+  const mine = Boolean(standId);
+  const today = localDayKey(new Date());
+  const sales = (reports.recentSales || []).filter((sale) => localDayKey(new Date(sale.createdAt)) === today);
+  const totalUsd = sales.reduce((sum, sale) => sum + sale.totalUsd, 0);
+  const totalBs = sales.reduce((sum, sale) => sum + sale.totalBs, 0);
+  const pdfMoney = (usd, bs) => [`$ ${money(usd)}`, `Bs ${money(bs)}`];
+
+  const products = {};
+  for (const sale of sales) for (const item of sale.items) products[item.name] = (products[item.name] || 0) + Number(item.qty || 0);
+  const topProducts = Object.entries(products).sort((a, b) => b[1] - a[1]);
+
+  const stock = (mine ? productsForStand(standId) : (state.snapshot?.products || []));
+  const standNames = Object.fromEntries((state.snapshot?.stands || []).map((stand) => [stand.id, stand.name]));
+  const title = mine ? (state.snapshot?.stands?.find((stand) => stand.id === standId)?.name || "Mi stand") : "Cierre general de la feria";
+
+  const blocks = [
+    { type: "title", text: `Reporte del día · ${title}`, sub: `${formatDay(today)} · tasa Bs ${money(state.snapshot?.rate)} por USD · generado ${formatDateTime(new Date().toISOString())}` },
+    { type: "metrics", items: [
+      { label: "VENTAS", value: String(sales.length) },
+      { label: "TOTAL USD", value: `$ ${money(totalUsd)}` },
+      { label: "EQUIVALENTE BS", value: `Bs ${money(totalBs)}` },
+      { label: "VENTA PROMEDIO", value: `$ ${money(sales.length ? totalUsd / sales.length : 0)}` }
+    ] },
+    { type: "heading", text: "Cómo pagaron" },
+    { type: "table", columns: [{ label: "Método", width: 3 }, { label: "Ventas", num: true }, { label: "USD", num: true, width: 2 }, { label: "Bs", num: true, width: 2 }],
+      rows: sumBy(sales, (sale) => sale.method).map(([key, b]) => [paymentLabel(key), b.salesCount, ...pdfMoney(b.totalUsd, b.totalBs)]),
+      empty: "No hubo ventas hoy." },
+    { type: "heading", text: "¿Dónde debería estar el dinero?" },
+    { type: "table", columns: [{ label: "Destino", width: 3 }, { label: "Ventas", num: true }, { label: "USD", num: true, width: 2 }, { label: "Bs", num: true, width: 2 }],
+      rows: sumBy(sales, (sale) => sale.destination).map(([key, b]) => [key, b.salesCount, ...pdfMoney(b.totalUsd, b.totalBs)]),
+      empty: "No hubo ventas hoy." }
+  ];
+
+  if (!mine) {
+    blocks.push(
+      { type: "heading", text: "Por stand" },
+      { type: "table", columns: [{ label: "Stand", width: 3 }, { label: "Ventas", num: true }, { label: "USD", num: true, width: 2 }, { label: "Bs", num: true, width: 2 }],
+        rows: sumBy(sales, (sale) => sale.standName).map(([key, b]) => [key, b.salesCount, ...pdfMoney(b.totalUsd, b.totalBs)]),
+        empty: "No hubo ventas hoy." }
+    );
+  }
+
+  blocks.push(
+    { type: "heading", text: "Lo más vendido" },
+    { type: "table", columns: [{ label: "Producto", width: 5 }, { label: "Unidades", num: true }],
+      rows: topProducts.slice(0, 10).map(([name, qty]) => [name, qty]), empty: "No hubo ventas hoy." },
+    { type: "heading", text: "Inventario restante" },
+    { type: "table", columns: [{ label: "Producto", width: 4 }, ...(mine ? [] : [{ label: "Stand", width: 3 }]), { label: "Stock", num: true }],
+      rows: stock.map((product) => [product.name, ...(mine ? [] : [standNames[product.standId] || ""]), product.stock === 0 ? "Agotado" : product.stock]),
+      empty: "Sin productos." },
+    { type: "heading", text: "Ventas del día" },
+    { type: "table",
+      columns: [{ label: "Hora" }, ...(mine ? [] : [{ label: "Stand", width: 2 }]), { label: "Productos", width: 4 }, { label: "Pago", width: 2 }, { label: "Ref.", width: 1.5 }, { label: "USD", num: true }],
+      rows: [...sales].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)).map((sale) => [
+        new Date(sale.createdAt).toLocaleTimeString("es-VE", { hour: "2-digit", minute: "2-digit" }),
+        ...(mine ? [] : [sale.standName]),
+        sale.items.map((item) => `${item.qty}x ${item.name}`).join(", "),
+        paymentLabel(sale.method),
+        sale.reference || "-",
+        `$ ${money(sale.totalUsd)}`
+      ]),
+      foot: ["Total", ...(mine ? [] : [""]), "", "", "", `$ ${money(totalUsd)}`],
+      empty: "No hubo ventas hoy." }
+  );
+
+  downloadBlob(buildPdf(blocks, { footer: "IW Feria · Torch Craft" }), `reporte-${mine ? "stand" : "feria"}-${today}.pdf`);
+  notify("Reporte del día descargado.", "good");
 }
 
 /* ---------- vista del emprendedor ---------- */
@@ -1041,9 +1185,8 @@ async function checkout() {
   }
 }
 
-function paymentDestinationOptions(method) {
-  if (method === "divisas") return ["Caja USD", "Binance", "Bancolombia / Nequi", "Cuenta de tercero"];
-  return ["Caja Bs", "Caja USD", "Caja mixta"];
+function paymentDestinationOptions() {
+  return ["Caja USD", "Binance", "Bancolombia / Nequi", "Cuenta de tercero"];
 }
 
 function renderPaymentFields() {
@@ -1069,16 +1212,11 @@ function renderPaymentFields() {
       <div class="notice">Monto exacto: Bs ${money(totalBs)}</div>` : `
       <div class="notice warn">Aún no configuras tu pago móvil. <button type="button" class="link" data-go-settings>Configúralo aquí</button> para cobrar con él.</div>`;
     fields.querySelector("[data-go-settings]")?.addEventListener("click", () => { state.tab = "settings"; render(); });
-  } else if (method === "divisas") {
+  } else {
     fields.innerHTML = `
       ${destination}
       <label>USD recibidos<input id="receivedUsd" type="number" min="0" step="0.01" value="${inputNumber(totalUsd)}"></label>
       <label>Bs recibidos<input id="receivedBs" type="number" min="0" step="0.01" value="0"></label>`;
-  } else {
-    fields.innerHTML = `
-      ${destination}
-      <label>Bs recibidos<input id="receivedBs" type="number" min="0" step="0.01" value="${inputNumber(totalBs)}"></label>
-      <label>USD recibidos<input id="receivedUsd" type="number" min="0" step="0.01" value="0"></label>`;
   }
 
   const update = () => {

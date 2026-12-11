@@ -559,7 +559,7 @@ function getReports(state, scope = {}) {
 }
 
 // Libro de ventas (las más recientes primero) para el cierre en forma de tabla.
-function recentSales(state, scope = {}, limit = 100) {
+function recentSales(state, scope = {}, limit = 500) {
   const standNames = Object.fromEntries(state.stands.map((stand) => [stand.id, stand.name]));
   const names = Object.fromEntries(state.products.map((product) => [product.id, product.name]));
   return state.sales
