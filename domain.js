@@ -160,6 +160,35 @@ function setRate(state, rate) {
   return state.rate;
 }
 
+function addMoneyBucket(container, key, sale) {
+  const normalized = String(key || "Sin especificar").trim() || "Sin especificar";
+  const bucket = container[normalized] || { salesCount: 0, totalUsd: 0, totalBs: 0 };
+  bucket.salesCount += 1;
+  bucket.totalUsd += Number(sale.totalUsd || 0);
+  bucket.totalBs += Number(sale.totalBs || 0);
+  container[normalized] = bucket;
+}
+
+function roundBucketMap(map) {
+  return Object.fromEntries(
+    Object.entries(map).map(([key, bucket]) => [
+      key,
+      {
+        salesCount: bucket.salesCount,
+        totalUsd: Math.round(bucket.totalUsd * 100) / 100,
+        totalBs: Math.round(bucket.totalBs * 100) / 100
+      }
+    ])
+  );
+}
+
+function rankedProducts(products, state) {
+  const names = Object.fromEntries(state.products.map((product) => [product.id, product.name]));
+  return Object.entries(products)
+    .map(([productId, qty]) => ({ productId, name: names[productId] || productId, qty }))
+    .sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name));
+}
+
 function getReports(state) {
   const perStand = {};
   for (const stand of state.stands) {
@@ -170,6 +199,8 @@ function getReports(state) {
       totalUsd: 0,
       totalBs: 0,
       byPayment: { efectivo: 0, pago_movil: 0, divisas: 0 },
+      paymentTotals: {},
+      byDestination: {},
       products: {}
     };
   }
@@ -177,12 +208,16 @@ function getReports(state) {
   for (const sale of state.sales) {
     const report = perStand[sale.standId];
     if (!report) continue;
+
     report.salesCount += 1;
     report.totalUsd += Number(sale.totalUsd || 0);
     report.totalBs += Number(sale.totalBs || 0);
-    if (report.byPayment[sale.payment?.method] !== undefined) {
-      report.byPayment[sale.payment.method] += 1;
-    }
+
+    const method = sale.payment?.method || "otro";
+    report.byPayment[method] = (report.byPayment[method] || 0) + 1;
+    addMoneyBucket(report.paymentTotals, method, sale);
+    addMoneyBucket(report.byDestination, sale.payment?.destination, sale);
+
     for (const item of sale.items) {
       report.products[item.productId] = (report.products[item.productId] || 0) + Number(item.qty || 0);
     }
@@ -191,20 +226,56 @@ function getReports(state) {
   const stands = Object.values(perStand).map((report) => ({
     ...report,
     totalUsd: Math.round(report.totalUsd * 100) / 100,
-    totalBs: Math.round(report.totalBs * 100) / 100
+    totalBs: Math.round(report.totalBs * 100) / 100,
+    paymentTotals: roundBucketMap(report.paymentTotals),
+    byDestination: roundBucketMap(report.byDestination),
+    topProducts: rankedProducts(report.products, state)
   }));
+
+  const general = {
+    salesCount: 0,
+    totalUsd: 0,
+    totalBs: 0,
+    paymentTotals: {},
+    byDestination: {},
+    products: {}
+  };
+
+  for (const report of stands) {
+    general.salesCount += report.salesCount;
+    general.totalUsd += report.totalUsd;
+    general.totalBs += report.totalBs;
+
+    for (const [method, bucket] of Object.entries(report.paymentTotals)) {
+      const target = general.paymentTotals[method] || { salesCount: 0, totalUsd: 0, totalBs: 0 };
+      target.salesCount += bucket.salesCount;
+      target.totalUsd += bucket.totalUsd;
+      target.totalBs += bucket.totalBs;
+      general.paymentTotals[method] = target;
+    }
+
+    for (const [destination, bucket] of Object.entries(report.byDestination)) {
+      const target = general.byDestination[destination] || { salesCount: 0, totalUsd: 0, totalBs: 0 };
+      target.salesCount += bucket.salesCount;
+      target.totalUsd += bucket.totalUsd;
+      target.totalBs += bucket.totalBs;
+      general.byDestination[destination] = target;
+    }
+
+    for (const [productId, qty] of Object.entries(report.products)) {
+      general.products[productId] = (general.products[productId] || 0) + qty;
+    }
+  }
+
+  general.totalUsd = Math.round(general.totalUsd * 100) / 100;
+  general.totalBs = Math.round(general.totalBs * 100) / 100;
+  general.paymentTotals = roundBucketMap(general.paymentTotals);
+  general.byDestination = roundBucketMap(general.byDestination);
+  general.topProducts = rankedProducts(general.products, state);
 
   return {
     generatedAt: new Date().toISOString(),
-    general: stands.reduce(
-      (acc, report) => {
-        acc.salesCount += report.salesCount;
-        acc.totalUsd += report.totalUsd;
-        acc.totalBs += report.totalBs;
-        return acc;
-      },
-      { salesCount: 0, totalUsd: 0, totalBs: 0 }
-    ),
+    general,
     stands
   };
 }

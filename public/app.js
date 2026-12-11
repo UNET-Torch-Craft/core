@@ -199,6 +199,7 @@ async function checkout() {
 
   const method = document.querySelector("#paymentMethod").value;
   const reference = document.querySelector("#mobileRef")?.value?.trim() || "";
+  const destination = document.querySelector("#paymentDestination")?.value?.trim() || "Sin especificar";
   const receivedBs = Number(document.querySelector("#receivedBs")?.value || 0);
   const receivedUsd = Number(document.querySelector("#receivedUsd")?.value || 0);
   const rate = Number(state.snapshot?.rate || 0);
@@ -235,6 +236,7 @@ async function checkout() {
     totalBs: Math.round(totalBs * 100) / 100,
     payment: {
       method,
+      destination,
       reference: method === "pago_movil" ? reference.toUpperCase() : null,
       receivedBs: Math.round(receivedBs * 100) / 100,
       receivedUsd: Math.round(receivedUsd * 100) / 100,
@@ -263,6 +265,9 @@ function entrepreneurView() {
   const stand = state.snapshot?.stands?.find((item) => item.id === state.standId);
   const { totalUsd, totalBs } = cartTotals();
   const products = productsForStand();
+  const offlineReady = products.length > 0 && products.every(
+    (product) => (state.quota[product.id] || 0) > 0 || Number(product.stock || 0) === 0
+  );
 
   app.innerHTML = `
     <div class="dashboard">
@@ -272,7 +277,7 @@ function entrepreneurView() {
           <div class="small">Terminal <code>${state.terminalId.slice(0, 8)}</code> · tasa ${money(state.snapshot?.rate)} Bs/$</div>
         </div>
         <div class="actions">
-          <button id="reserveBtn">Preparar stock offline</button>
+          <button id="reserveBtn" ${offlineReady ? "disabled" : ""}>${offlineReady ? "✓ Listo sin internet" : "Preparar venta sin internet"}</button>
           <button id="offlineBtn" class="${state.forceOffline ? "warning" : "ghost"}">${state.forceOffline ? "Volver online" : "Simular corte"}</button>
           <button id="syncBtn">Sincronizar</button>
           <button id="logoutBtn" class="ghost">Cambiar rol</button>
@@ -281,23 +286,23 @@ function entrepreneurView() {
 
       <div class="grid">
         <section class="section card col-8">
-          <h2>Catálogo e inventario</h2>
+          <h2>Toca lo que vendiste</h2>
           <div class="products">
             ${products.map((product) => `
               <article class="product">
                 <h3>${escapeHtml(product.name)}</h3>
                 <div class="price">$ ${money(product.priceUsd)} · Bs ${money(product.priceUsd * (state.snapshot?.rate || 0))}</div>
-                <div class="stock">Cupo vendible: <strong>${state.quota[product.id] || 0}</strong> · stock feria: ${product.stock}</div>
-                <button data-add="${product.id}" ${(state.quota[product.id] || 0) <= (state.cart[product.id] || 0) ? "disabled" : ""}>+ Agregar</button>
+                <div class="stock">Disponible aquí: <strong>${state.quota[product.id] || 0}</strong> · stock feria: ${product.stock}</div>
+                <button data-add="${product.id}" ${(state.quota[product.id] || 0) <= (state.cart[product.id] || 0) ? "disabled" : ""}>+1 vendido</button>
               </article>
             `).join("")}
           </div>
           <hr>
-          <div class="notice good">El cupo offline es una reserva por terminal. Otra laptop no puede reservar esas mismas unidades: así el último producto no se vende dos veces.</div>
+          <div class="notice good">${offlineReady ? "✓ Listo para seguir vendiendo aunque se caiga internet." : "Prepara una vez la venta sin internet. El sistema protege el stock para no vender dos veces la última unidad."}</div>
         </section>
 
         <section class="section card col-4">
-          <h2>Venta</h2>
+          <h2>Cobrar</h2>
           <div>
             ${products.filter((p) => state.cart[p.id]).map((product) => `
               <div class="cart-row">
@@ -316,7 +321,7 @@ function entrepreneurView() {
           </label>
           <div id="paymentFields" class="form-grid"></div>
           <div id="changePreview" class="small"></div>
-          <button id="checkoutBtn" class="primary" style="width:100%;margin-top:14px">Registrar venta</button>
+          <button id="checkoutBtn" class="primary" style="width:100%;margin-top:14px">Cobrar y guardar</button>
         </section>
 
         <section class="section card col-12">
@@ -358,6 +363,41 @@ function entrepreneurView() {
   renderPaymentFields();
 }
 
+function paymentDestinationOptions(method) {
+  if (method === "pago_movil") {
+    return [
+      ["Pago móvil principal", "Pago móvil principal"],
+      ["Mercantil", "Mercantil"],
+      ["Banesco", "Banesco"],
+      ["Cuenta de tercero", "Cuenta de tercero"]
+    ];
+  }
+  if (method === "divisas") {
+    return [
+      ["Caja USD", "Caja USD"],
+      ["Binance", "Binance"],
+      ["Bancolombia / Nequi", "Bancolombia / Nequi"],
+      ["Cuenta de tercero", "Cuenta de tercero"]
+    ];
+  }
+  return [
+    ["Caja Bs", "Caja Bs"],
+    ["Caja USD", "Caja USD"],
+    ["Caja mixta", "Caja mixta"]
+  ];
+}
+
+function paymentDestinationField(method) {
+  const options = paymentDestinationOptions(method)
+    .map(([value, label]) => `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`)
+    .join("");
+  return `
+    <label>¿Dónde quedó el dinero?
+      <select id="paymentDestination">${options}</select>
+    </label>
+  `;
+}
+
 function renderPaymentFields() {
   const fields = document.querySelector("#paymentFields");
   if (!fields) return;
@@ -366,6 +406,7 @@ function renderPaymentFields() {
 
   if (method === "pago_movil") {
     fields.innerHTML = `
+      ${paymentDestinationField(method)}
       <label>Referencia
         <input id="mobileRef" placeholder="Ej. 834921">
       </label>
@@ -373,6 +414,7 @@ function renderPaymentFields() {
     `;
   } else if (method === "divisas") {
     fields.innerHTML = `
+      ${paymentDestinationField(method)}
       <label>USD recibidos
         <input id="receivedUsd" type="number" min="0" step="0.01" value="${money(totalUsd).replace(",", ".")}">
       </label>
@@ -382,6 +424,7 @@ function renderPaymentFields() {
     `;
   } else {
     fields.innerHTML = `
+      ${paymentDestinationField(method)}
       <label>Bs recibidos
         <input id="receivedBs" type="number" min="0" step="0.01" value="${money(totalBs).replace(",", ".")}">
       </label>
@@ -412,7 +455,7 @@ async function organizerView() {
       <section class="toolbar card">
         <div>
           <div class="kicker">ORGANIZADOR</div>
-          <div class="small">Reporte del día y control de tasa</div>
+          <div class="small">Cierre del día y control de tasa</div>
         </div>
         <div class="actions">
           <button id="refreshReports">Actualizar</button>
@@ -430,7 +473,7 @@ async function organizerView() {
           <button id="resetBtn" class="danger" style="width:100%">Reiniciar demo</button>
         </section>
         <section id="reports" class="section card col-8">
-          <h2>Reporte diario</h2>
+          <h2>Cierre del día</h2>
           <p class="small">Cargando…</p>
         </section>
       </div>
@@ -472,6 +515,33 @@ async function organizerView() {
   await loadReports();
 }
 
+function paymentLabel(method) {
+  return {
+    efectivo: "Efectivo",
+    pago_movil: "Pago móvil",
+    divisas: "Divisas"
+  }[method] || method;
+}
+
+function closingRows(bucket, labeler = (value) => value) {
+  const rows = Object.entries(bucket || {})
+    .sort((a, b) => b[1].totalUsd - a[1].totalUsd);
+  if (rows.length === 0) return '<p class="small">Aún no hay ventas sincronizadas.</p>';
+
+  return rows.map(([key, summary]) => `
+    <div class="report-row">
+      <div>
+        <strong>${escapeHtml(labeler(key))}</strong>
+        <div class="small">${summary.salesCount} venta${summary.salesCount === 1 ? "" : "s"}</div>
+      </div>
+      <div>
+        <strong>$ ${money(summary.totalUsd)}</strong>
+        <div class="small">Bs ${money(summary.totalBs)}</div>
+      </div>
+    </div>
+  `).join("");
+}
+
 async function loadReports() {
   const target = document.querySelector("#reports");
   if (!target) return;
@@ -479,25 +549,49 @@ async function loadReports() {
     const reports = await api("/api/reports");
     await refreshSnapshot();
     target.innerHTML = `
-      <h2>Reporte diario</h2>
+      <div class="kicker">CIERRE DEL DÍA</div>
+      <h2>Terminó la locura. Esto fue lo que pasó.</h2>
       <div class="metrics">
         <div class="metric"><span class="small">Ventas</span><strong>${reports.general.salesCount}</strong></div>
         <div class="metric"><span class="small">Total USD</span><strong>$ ${money(reports.general.totalUsd)}</strong></div>
         <div class="metric"><span class="small">Equiv. Bs</span><strong>${money(reports.general.totalBs)}</strong></div>
       </div>
+
       <hr>
+      <h3>¿Dónde debería estar el dinero?</h3>
+      ${closingRows(reports.general.byDestination)}
+
+      <hr>
+      <h3>Cómo pagaron</h3>
+      ${closingRows(reports.general.paymentTotals, paymentLabel)}
+
+      <hr>
+      <h3>Lo más vendido</h3>
+      ${(reports.general.topProducts || []).slice(0, 5).map((product, index) => `
+        <div class="report-row">
+          <span>${index + 1}. ${escapeHtml(product.name)}</span>
+          <strong>${product.qty} uds.</strong>
+        </div>
+      `).join("") || '<p class="small">Aún no hay ventas sincronizadas.</p>'}
+
+      <hr>
+      <h3>Por stand</h3>
       ${reports.stands.map((stand) => `
         <div class="report-row">
-          <div><strong>${escapeHtml(stand.standName)}</strong><div class="small">${stand.salesCount} ventas · Efectivo ${stand.byPayment.efectivo} · Móvil ${stand.byPayment.pago_movil} · Divisas ${stand.byPayment.divisas}</div></div>
+          <div>
+            <strong>${escapeHtml(stand.standName)}</strong>
+            <div class="small">${stand.salesCount} ventas · Efectivo ${stand.byPayment.efectivo || 0} · Móvil ${stand.byPayment.pago_movil || 0} · Divisas ${stand.byPayment.divisas || 0}</div>
+          </div>
           <div><strong>$ ${money(stand.totalUsd)}</strong><div class="small">Bs ${money(stand.totalBs)}</div></div>
         </div>
       `).join("")}
+
       <hr>
       <h3>Inventario físico restante</h3>
       ${(state.snapshot?.products || []).map((product) => `<div class="report-row"><span>${escapeHtml(product.name)}</span><strong>${product.stock}</strong></div>`).join("")}
     `;
   } catch (error) {
-    target.innerHTML = `<div class="notice bad">Sin conexión: el reporte general requiere volver online. Las ventas del emprendedor permanecen en cola local.</div>`;
+    target.innerHTML = `<div class="notice bad">Sin conexión: el cierre general se consolida al volver online. Las ventas del emprendedor siguen guardadas localmente.</div>`;
   }
 }
 

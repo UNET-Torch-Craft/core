@@ -8,7 +8,7 @@ const {
   physicalStock
 } = require("../domain");
 
-function sale(id, terminalId, standId, productId, method = "efectivo", reference = null) {
+function sale(id, terminalId, standId, productId, method = "efectivo", reference = null, destination = null) {
   return {
     id,
     terminalId,
@@ -18,7 +18,7 @@ function sale(id, terminalId, standId, productId, method = "efectivo", reference
     items: [{ productId, qty: 1, priceUsd: 1 }],
     totalUsd: 1,
     totalBs: 100,
-    payment: { method, reference }
+    payment: { method, reference, destination }
   };
 }
 
@@ -70,4 +70,24 @@ test("reporte agrega ventas por stand y general", () => {
   const reports = getReports(state);
   assert.equal(reports.general.salesCount, 1);
   assert.equal(reports.stands.find((item) => item.standId === "stand-a").salesCount, 1);
+});
+
+test("cierre del día agrupa dinero por destino y productos vendidos", () => {
+  const state = createInitialState();
+  reserveStock(state, { terminalId: "A", standId: "stand-a", quantities: { cafe: 2 } });
+
+  syncSales(state, {
+    sales: [
+      sale("c1", "A", "stand-a", "cafe", "pago_movil", "REF001", "Mercantil"),
+      sale("c2", "A", "stand-a", "cafe", "divisas", null, "Binance")
+    ]
+  });
+
+  const reports = getReports(state);
+  assert.equal(reports.general.salesCount, 2);
+  assert.equal(reports.general.byDestination.Mercantil.salesCount, 1);
+  assert.equal(reports.general.byDestination.Binance.salesCount, 1);
+  assert.equal(reports.general.paymentTotals.pago_movil.salesCount, 1);
+  assert.equal(reports.general.topProducts[0].productId, "cafe");
+  assert.equal(reports.general.topProducts[0].qty, 2);
 });
