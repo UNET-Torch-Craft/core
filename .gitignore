@@ -37,3 +37,5 @@ build/
 dist/
 .tmp/
 temp/
+\n# Runtime demo state
+.data/

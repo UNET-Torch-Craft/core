@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#081426">
+  <title>IW Feria · Torch Craft</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <div class="eyebrow">HELLO WORLD; CUP 2026 · RETO B</div>
+      <h1>IW Feria <span>Offline</span></h1>
+    </div>
+    <div id="networkBadge" class="badge">Comprobando red…</div>
+  </header>
+
+  <main id="app" class="shell"></main>
+
+  <template id="loginTemplate">
+    <section class="hero card">
+      <div>
+        <p class="kicker">Punto de venta resiliente</p>
+        <h2>Vende aunque se caiga el internet.</h2>
+        <p>Las ventas se guardan localmente, se sincronizan una sola vez al volver la conexión y el stock offline usa cupos reservados para evitar sobreventa.</p>
+      </div>
+      <div class="login-grid">
+        <label>Rol
+          <select id="roleInput">
+            <option value="entrepreneur">Emprendedor</option>
+            <option value="organizer">Organizador</option>
+          </select>
+        </label>
+        <label id="standWrap">Stand
+          <select id="standInput"></select>
+        </label>
+        <button id="enterBtn" class="primary">Entrar</button>
+      </div>
+    </section>
+  </template>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
