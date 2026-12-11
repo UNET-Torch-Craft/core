@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#07111f">
+  <title>CalKit · IW Feria Offline</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="calkit-page">
+  <header class="topbar calkit-topbar">
+    <div>
+      <div class="eyebrow">EXPERIMENTO · CALKIT</div>
+      <h1>Calcula. <span>Registra.</span> Sigue.</h1>
+      <div id="calkitContext" class="small">Cargando contexto…</div>
+    </div>
+    <div class="actions">
+      <div id="calkitNetworkBadge" class="badge">Comprobando red…</div>
+      <a class="calkit-back" href="/">Volver al POS</a>
+    </div>
+  </header>
+
+  <main class="calkit-shell">
+    <section class="calkit-status">
+      <article class="calkit-capsule">
+        <span>Registrado hoy</span>
+        <strong id="todayAmount">$ 0,00</strong>
+      </article>
+      <article class="calkit-capsule">
+        <span>Operaciones</span>
+        <strong id="todayCount">0</strong>
+      </article>
+    </section>
+
+    <section class="calkit-card">
+      <div class="calkit-display-panel">
+        <div id="calcExpression" class="calkit-expression">&nbsp;</div>
+        <div id="calcDisplay" class="calkit-display">0</div>
+      </div>
+
+      <article id="latestCapture" class="calkit-latest" hidden>
+        <div>
+          <span>Último registro</span>
+          <strong id="latestAmount">$ 0,00</strong>
+          <small id="latestExpression"></small>
+        </div>
+        <button id="voidLatest" class="calkit-void" type="button">Anular</button>
+      </article>
+
+      <div id="calkitKeypad" class="calkit-keypad" aria-label="Calculadora">
+        <button class="calkit-key register" data-action="register" type="button"><strong>✓</strong><small>Registrar</small></button>
+        <button class="calkit-key discard" data-action="discard" type="button"><strong>AC</strong><small>Descartar</small></button>
+        <button class="calkit-key utility" data-action="percent" type="button">%</button>
+        <button class="calkit-key operator" data-op="÷" type="button">÷</button>
+
+        <button class="calkit-key" data-digit="7" type="button">7</button>
+        <button class="calkit-key" data-digit="8" type="button">8</button>
+        <button class="calkit-key" data-digit="9" type="button">9</button>
+        <button class="calkit-key operator" data-op="×" type="button">×</button>
+
+        <button class="calkit-key" data-digit="4" type="button">4</button>
+        <button class="calkit-key" data-digit="5" type="button">5</button>
+        <button class="calkit-key" data-digit="6" type="button">6</button>
+        <button class="calkit-key operator" data-op="−" type="button">−</button>
+
+        <button class="calkit-key" data-digit="1" type="button">1</button>
+        <button class="calkit-key" data-digit="2" type="button">2</button>
+        <button class="calkit-key" data-digit="3" type="button">3</button>
+        <button class="calkit-key operator" data-op="+" type="button">+</button>
+
+        <button class="calkit-key zero" data-digit="0" type="button">0</button>
+        <button class="calkit-key" data-action="decimal" type="button">.</button>
+        <button class="calkit-key operator" data-action="equals" type="button">=</button>
+      </div>
+
+      <p class="calkit-boundary">Esto registra una operación local para aprender tu flujo. Todavía no confirma un pago ni descuenta inventario.</p>
+    </section>
+  </main>
+
+  <div id="calkitToast" class="calkit-toast" hidden></div>
+  <script src="/calkit-domain.js"></script>
+  <script src="/calkit.js" defer></script>
+</body>
+</html>
