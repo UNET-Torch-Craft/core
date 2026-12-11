@@ -80,6 +80,14 @@ Esto permite demostrar explícitamente:
 - reintentos no duplican;
 - la última unidad solo puede pertenecer al cupo offline de un terminal.
 
+## Experimento CalKit
+
+La vista de emprendedor incluye **⌨ Probar CalKit**, una superficie calculator-first aislada del POS canónico.
+
+CalKit permite calcular, registrar rápidamente un monto, descartar una cuenta y anular el último registro mediante un evento compensatorio. Su ledger vive solo en el dispositivo y funciona dentro del shell offline.
+
+**Límite intencional:** un registro de CalKit no es una venta confirmada ni un pago. No descuenta inventario, no entra a la cola de sincronización y no altera el cierre del día. El experimento prueba si un gesto familiar de calculadora reduce todavía más la fricción de captura.
+
 ## Colaboración
 
 La rúbrica exige commits de los 3 integrantes desde sus propias cuentas. Antes del corte, cada integrante debe realizar al menos un cambio real y verificable; por ejemplo:
