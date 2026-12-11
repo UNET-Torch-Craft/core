@@ -69,14 +69,6 @@ Esto permite demostrar explícitamente:
 - reintentos no duplican;
 - la última unidad solo puede pertenecer al cupo offline de un terminal.
 
-## Experimento CalKit
-
-La vista de emprendedor incluye **Probar CalKit**, una prueba de concepto calculator-first accesible en `/calkit.html`.
-
-La PoC permite calcular como de costumbre, **registrar + continuar**, descartar una cuenta, ver el total/cantidad del día y anular el último registro sin borrar evidencia. El ledger se guarda localmente y la página queda en el shell offline del PWA.
-
-**Límite intencional:** un registro CalKit es una captura operacional, no una venta confirmada ni un pago. No descuenta inventario, no entra a la cola de sincronización y no altera los reportes canónicos. El objetivo es probar si capturar desde un gesto familiar produce feedback y registros útiles antes de enriquecerlos con producto/pago.
-
 ## Colaboración
 
 La rúbrica exige commits de los 3 integrantes desde sus propias cuentas. Antes del corte, cada integrante debe realizar al menos un cambio real y verificable; por ejemplo:

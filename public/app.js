@@ -280,7 +280,6 @@ function entrepreneurView() {
           <button id="reserveBtn" ${offlineReady ? "disabled" : ""}>${offlineReady ? "✓ Listo sin internet" : "Preparar venta sin internet"}</button>
           <button id="offlineBtn" class="${state.forceOffline ? "warning" : "ghost"}">${state.forceOffline ? "Volver online" : "Simular corte"}</button>
           <button id="syncBtn">Sincronizar</button>
-          <button id="calkitBtn" class="calkit-entry">⌨ Probar CalKit</button>
           <button id="logoutBtn" class="ghost">Cambiar rol</button>
         </div>
       </section>
@@ -343,7 +342,6 @@ function entrepreneurView() {
   document.querySelectorAll("[data-remove]").forEach((button) => button.addEventListener("click", () => removeFromCart(button.dataset.remove)));
   document.querySelector("#reserveBtn").addEventListener("click", prepareOffline);
   document.querySelector("#syncBtn").addEventListener("click", syncQueue);
-  document.querySelector("#calkitBtn").addEventListener("click", () => { location.href = "/calkit.html"; });
   document.querySelector("#offlineBtn").addEventListener("click", async () => {
     state.forceOffline = !state.forceOffline;
     persist();
