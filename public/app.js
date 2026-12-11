@@ -801,7 +801,7 @@ function bindInventory(standId) {
 const PAYMENT_METHODS = {
   pago_movil: { label: "Pago móvil", className: "pm" },
   divisas: { label: "Divisas", className: "fx" },
-  efectivo: { label: "Efectivo", className: "cash" } // solo para ventas antiguas: ya no se ofrece al cobrar
+  efectivo: { label: "Efectivo", className: "cash" }
 };
 
 function paymentLabel(method) {
@@ -1283,8 +1283,9 @@ function sellTabHtml() {
         <p class="total">$ ${money(totalUsd)} · Bs ${money(totalBs)}</p>
         <label>Método de pago
           <select id="paymentMethod">
-            <option value="divisas">Divisas</option>
+            <option value="efectivo">Efectivo</option>
             <option value="pago_movil">Pago móvil</option>
+            <option value="divisas">Divisas</option>
           </select>
         </label>
         <div id="paymentFields" class="form-grid"></div>
