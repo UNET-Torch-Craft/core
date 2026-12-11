@@ -1,0 +1,13 @@
+{
+  "name": "iw-feria-offline",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sistema offline-first para la feria de la Industrial Week · Hello World Cup 2026",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
