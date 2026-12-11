@@ -1405,7 +1405,7 @@ function entrepreneurView() {
           <div class="kicker">${escapeHtml(stand?.name || "Mi stand")}</div>
           <div class="small">${escapeHtml(state.user.name)} · tasa ${money(state.snapshot?.rate)} Bs por USD${rateInfo?.source === "dolarapi" ? " (BCV)" : ""} · <a href="${escapeHtml(standUrl)}" target="_blank" rel="noopener">catálogo público</a></div>
         </div>
-        <div class="actions"><button id="logoutBtn" class="ghost">Cerrar sesión</button></div>
+        <div class="actions"><a class="calkit-entry" href="/calkit.html">⌨ Probar CalKit</a><button id="logoutBtn" class="ghost">Cerrar sesión</button></div>
       </section>
       ${offlineBanner()}
       ${tabsHtml([["sell", "Vender"], ["inventory", "Mi inventario"], ["closing", "Mis ventas"], ["settings", "Configuración"]])}
