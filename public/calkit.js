@@ -30,9 +30,8 @@ function persist() {
 
 function formatMinor(amountMinor) {
   return new Intl.NumberFormat("es-VE", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
   }).format(Number(amountMinor || 0) / 100);
 }
 
