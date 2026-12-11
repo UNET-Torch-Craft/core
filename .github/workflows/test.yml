@@ -13,4 +13,18 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
+      - run: npm run check
       - run: npm test
+      - name: Smoke server and API
+        run: |
+          node server.js > /tmp/iw-feria.log 2>&1 &
+          PID=$!
+          trap "kill $PID" EXIT
+          for i in {1..20}; do
+            if curl --fail --silent http://127.0.0.1:3000/api/bootstrap > /tmp/bootstrap.json; then
+              break
+            fi
+            sleep 0.2
+          done
+          grep -q '"stands"' /tmp/bootstrap.json
+          curl --fail --silent http://127.0.0.1:3000/ | grep -q 'IW Feria'
