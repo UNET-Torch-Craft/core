@@ -1,11 +1,18 @@
+const crypto = require("node:crypto");
+
 const DEFAULT_RATE = 100;
+const MAX_NAME = 60;
+const MAX_PRICE_USD = 100000;
+const MAX_STOCK = 100000;
 
 function createInitialState() {
   return {
     rate: DEFAULT_RATE,
+    users: [],
+    sessions: {},
     stands: [
-      { id: "stand-a", name: "Café Andino", owner: "Emprendedor A" },
-      { id: "stand-b", name: "Detalles IW", owner: "Emprendedor B" }
+      { id: "stand-a", name: "Café Andino", owner: "Emprendedor A", phone: "" },
+      { id: "stand-b", name: "Detalles IW", owner: "Emprendedor B", phone: "" }
     ],
     products: [
       { id: "cafe", standId: "stand-a", name: "Café frío", priceUsd: 2.5, available: 8 },
@@ -18,6 +25,18 @@ function createInitialState() {
     saleIds: {},
     mobileRefs: {}
   };
+}
+
+// Estados guardados por versiones anteriores no traen cuentas ni sesiones.
+function normalizeState(state) {
+  const base = createInitialState();
+  for (const key of Object.keys(base)) {
+    if (state[key] === undefined) state[key] = base[key];
+  }
+  for (const stand of state.stands) {
+    if (stand.phone === undefined) stand.phone = "";
+  }
+  return state;
 }
 
 function reservationKey(terminalId, productId) {
@@ -34,16 +53,112 @@ function physicalStock(state, productId) {
   return product.available + reserved;
 }
 
+// Vista pública: nada de contacto ni cuentas, solo lo que ve un comprador.
 function getSnapshot(state) {
   return {
     rate: state.rate,
-    stands: state.stands,
+    stands: state.stands.map((stand) => ({ id: stand.id, name: stand.name })),
     products: state.products.map((product) => ({
       ...product,
       stock: physicalStock(state, product.id),
       availableToReserve: product.available
     }))
   };
+}
+
+function reservedUnits(state, productId) {
+  return physicalStock(state, productId) - (state.products.find((item) => item.id === productId)?.available || 0);
+}
+
+function cleanText(value, label, { required = true, max = MAX_NAME } = {}) {
+  const text = String(value ?? "").trim().replace(/\s+/g, " ");
+  if (required && !text) throw new Error(`${label} es obligatorio`);
+  if (text.length > max) throw new Error(`${label} no puede pasar de ${max} caracteres`);
+  return text;
+}
+
+function parsePrice(value) {
+  const price = Number(value);
+  if (!Number.isFinite(price) || price <= 0 || price > MAX_PRICE_USD) {
+    throw new Error("El precio en USD debe ser mayor que 0");
+  }
+  return Math.round(price * 100) / 100;
+}
+
+function parseStock(value) {
+  const stock = Number(value);
+  if (!Number.isInteger(stock) || stock < 0 || stock > MAX_STOCK) {
+    throw new Error("El stock debe ser un número entero de 0 o más");
+  }
+  return stock;
+}
+
+function findStand(state, standId) {
+  const stand = state.stands.find((item) => item.id === standId);
+  if (!stand) throw new Error("Stand no encontrado");
+  return stand;
+}
+
+function createStand(state, { name, owner, phone }) {
+  const stand = {
+    id: `stand-${crypto.randomBytes(4).toString("hex")}`,
+    name: cleanText(name, "El nombre del stand"),
+    owner: cleanText(owner, "El nombre del emprendedor"),
+    phone: cleanText(phone, "El teléfono", { required: false, max: 30 })
+  };
+  state.stands.push(stand);
+  return stand;
+}
+
+function updateStand(state, standId, { name, owner, phone }) {
+  const stand = findStand(state, standId);
+  stand.name = cleanText(name, "El nombre del stand");
+  stand.owner = cleanText(owner, "El nombre del emprendedor");
+  stand.phone = cleanText(phone, "El teléfono", { required: false, max: 30 });
+  return stand;
+}
+
+function addProduct(state, { standId, name, priceUsd, stock }) {
+  findStand(state, standId);
+  const product = {
+    id: `p-${crypto.randomBytes(4).toString("hex")}`,
+    standId,
+    name: cleanText(name, "El nombre del producto"),
+    priceUsd: parsePrice(priceUsd),
+    available: parseStock(stock)
+  };
+  state.products.push(product);
+  return product;
+}
+
+// `stock` es el total físico del stand; lo apartado en cajas se descuenta del disponible.
+function updateProduct(state, productId, { name, priceUsd, stock }) {
+  const product = state.products.find((item) => item.id === productId);
+  if (!product) throw new Error("Producto no encontrado");
+  const nextName = cleanText(name, "El nombre del producto");
+  const nextPrice = parsePrice(priceUsd);
+  const nextStock = parseStock(stock);
+  const reserved = reservedUnits(state, productId);
+  if (nextStock < reserved) {
+    throw new Error(`No puedes dejar menos de ${reserved}: hay ${reserved} unidad(es) apartadas para vender sin internet en cajas conectadas`);
+  }
+  product.name = nextName;
+  product.priceUsd = nextPrice;
+  product.available = nextStock - reserved;
+  return product;
+}
+
+function removeProduct(state, productId) {
+  const index = state.products.findIndex((item) => item.id === productId);
+  if (index === -1) throw new Error("Producto no encontrado");
+  if (state.sales.some((sale) => sale.items.some((item) => item.productId === productId))) {
+    throw new Error("Este producto ya tiene ventas; déjalo en stock 0 para conservar el historial");
+  }
+  if (reservedUnits(state, productId) > 0) {
+    throw new Error("Este producto tiene unidades apartadas en una caja; sincroniza las cajas antes de eliminarlo");
+  }
+  const [removed] = state.products.splice(index, 1);
+  return removed;
 }
 
 function getTerminalQuota(state, terminalId, standId) {
@@ -118,13 +233,19 @@ function validateSaleAgainstReservation(state, sale) {
   return null;
 }
 
-function syncSales(state, { sales }) {
+// `scope.standId` limita la sincronización al stand de quien la envía.
+function syncSales(state, { sales }, scope = {}) {
   if (!Array.isArray(sales)) throw new Error("Lista de ventas inválida");
 
   const results = [];
   for (const sale of sales) {
     if (state.saleIds[sale.id]) {
       results.push({ id: sale.id, status: "duplicate" });
+      continue;
+    }
+
+    if (scope.standId && sale?.standId !== scope.standId) {
+      results.push({ id: sale?.id, status: "rejected", reason: "La venta pertenece a otro stand" });
       continue;
     }
 
@@ -189,9 +310,11 @@ function rankedProducts(products, state) {
     .sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name));
 }
 
-function getReports(state) {
+// Con `scope.standId` el "general" es el cierre de ese stand (vista del emprendedor).
+function getReports(state, scope = {}) {
   const perStand = {};
   for (const stand of state.stands) {
+    if (scope.standId && stand.id !== scope.standId) continue;
     perStand[stand.id] = {
       standId: stand.id,
       standName: stand.name,
@@ -282,7 +405,13 @@ function getReports(state) {
 
 module.exports = {
   createInitialState,
+  normalizeState,
   getSnapshot,
+  createStand,
+  updateStand,
+  addProduct,
+  updateProduct,
+  removeProduct,
   getTerminalQuota,
   reserveStock,
   syncSales,

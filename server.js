@@ -3,15 +3,21 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {
   createInitialState,
+  normalizeState,
   getSnapshot,
   getTerminalQuota,
   reserveStock,
   syncSales,
   setRate,
-  getReports
+  getReports,
+  addProduct,
+  updateProduct,
+  removeProduct
 } = require("./domain");
+const accounts = require("./accounts");
 
 const PORT = Number(process.env.PORT || 3000);
+const DEMO = process.env.IW_DEMO !== "0";
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, "public");
 const DATA_DIR = path.join(ROOT, ".data");
@@ -20,11 +26,14 @@ const DATA_FILE = path.join(DATA_DIR, "state.json");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 function loadState() {
+  let loaded;
   try {
-    return JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+    loaded = normalizeState(JSON.parse(fs.readFileSync(DATA_FILE, "utf8")));
   } catch {
-    return createInitialState();
+    loaded = createInitialState();
   }
+  accounts.ensureAccounts(loaded, { demo: DEMO });
+  return loaded;
 }
 
 let state = loadState();
@@ -88,56 +97,173 @@ function serveStatic(req, res) {
   });
 }
 
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function authenticate(req, roles) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  const user = accounts.sessionUser(state, token);
+  if (!user) throw new HttpError(401, "Inicia sesión para continuar");
+  if (roles && !roles.includes(user.role)) throw new HttpError(403, "No tienes permiso para esto");
+  return { user, token };
+}
+
+// El emprendedor solo toca su stand; el organizador indica el stand en la petición.
+function targetStandId(user, requested) {
+  return user.role === "entrepreneur" ? user.standId : requested;
+}
+
+function assertCanEditProduct(user, productId) {
+  const product = state.products.find((item) => item.id === productId);
+  if (!product) throw new HttpError(404, "Producto no encontrado");
+  if (user.role === "entrepreneur" && product.standId !== user.standId) {
+    throw new HttpError(403, "Ese producto es de otro stand");
+  }
+}
+
+function resetDemo(organizerToken, organizerEmail) {
+  state = createInitialState();
+  accounts.ensureAccounts(state, { demo: DEMO });
+  // Quien reinicia conserva su sesión; las demás se cierran porque sus cuentas ya no existen.
+  const organizer = state.users.find((candidate) => candidate.email === organizerEmail);
+  if (organizer) state.sessions[organizerToken] = { userId: organizer.id, createdAt: Date.now() };
+}
+
 async function api(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  const route = `${req.method} ${url.pathname}`;
 
   try {
-    if (req.method === "GET" && url.pathname === "/api/bootstrap") {
-      return json(res, 200, getSnapshot(state));
-    }
+    switch (route) {
+      case "GET /api/bootstrap":
+        return json(res, 200, getSnapshot(state));
 
-    if (req.method === "GET" && url.pathname === "/api/quota") {
-      return json(
-        res,
-        200,
-        getTerminalQuota(state, url.searchParams.get("terminalId"), url.searchParams.get("standId"))
-      );
-    }
+      case "GET /api/demo-accounts":
+        if (!DEMO) throw new HttpError(404, "No encontrado");
+        return json(res, 200, accounts.demoAccounts());
 
-    if (req.method === "GET" && url.pathname === "/api/reports") {
-      return json(res, 200, getReports(state));
-    }
+      case "POST /api/register": {
+        const user = accounts.registerEntrepreneur(state, await readJson(req));
+        const session = accounts.startSession(state, user);
+        persist();
+        return json(res, 200, session);
+      }
 
-    if (req.method === "POST" && url.pathname === "/api/reserve") {
-      const body = await readJson(req);
-      const quota = reserveStock(state, body);
-      persist();
-      return json(res, 200, { quota, snapshot: getSnapshot(state) });
-    }
+      case "POST /api/login": {
+        const session = accounts.login(state, await readJson(req));
+        persist();
+        return json(res, 200, session);
+      }
 
-    if (req.method === "POST" && url.pathname === "/api/sync") {
-      const body = await readJson(req);
-      const results = syncSales(state, body);
-      persist();
-      return json(res, 200, { results, reports: getReports(state), snapshot: getSnapshot(state) });
-    }
+      case "POST /api/logout": {
+        const { token } = authenticate(req);
+        accounts.logout(state, token);
+        persist();
+        return json(res, 200, { ok: true });
+      }
 
-    if (req.method === "POST" && url.pathname === "/api/rate") {
-      const body = await readJson(req);
-      const rate = setRate(state, body.rate);
-      persist();
-      return json(res, 200, { rate });
-    }
+      case "GET /api/me": {
+        const { user } = authenticate(req);
+        return json(res, 200, accounts.publicUser(user));
+      }
 
-    if (req.method === "POST" && url.pathname === "/api/reset-demo") {
-      state = createInitialState();
-      persist();
-      return json(res, 200, { ok: true, snapshot: getSnapshot(state) });
-    }
+      case "GET /api/quota": {
+        const { user } = authenticate(req, ["entrepreneur"]);
+        return json(res, 200, getTerminalQuota(state, url.searchParams.get("terminalId"), user.standId));
+      }
 
-    return json(res, 404, { error: "API no encontrada" });
+      case "POST /api/reserve": {
+        const { user } = authenticate(req, ["entrepreneur"]);
+        const body = await readJson(req);
+        const quota = reserveStock(state, { ...body, standId: user.standId });
+        persist();
+        return json(res, 200, { quota, snapshot: getSnapshot(state) });
+      }
+
+      case "POST /api/sync": {
+        const { user } = authenticate(req, ["entrepreneur"]);
+        const results = syncSales(state, await readJson(req), { standId: user.standId });
+        persist();
+        return json(res, 200, { results, snapshot: getSnapshot(state) });
+      }
+
+      case "GET /api/reports": {
+        const { user } = authenticate(req);
+        const scope = user.role === "entrepreneur" ? { standId: user.standId } : {};
+        return json(res, 200, getReports(state, scope));
+      }
+
+      case "POST /api/rate": {
+        authenticate(req, ["organizer"]);
+        const body = await readJson(req);
+        const rate = setRate(state, body.rate);
+        persist();
+        return json(res, 200, { rate });
+      }
+
+      case "POST /api/reset-demo": {
+        const { user, token } = authenticate(req, ["organizer"]);
+        resetDemo(token, user.email);
+        persist();
+        return json(res, 200, { ok: true, snapshot: getSnapshot(state) });
+      }
+
+      case "POST /api/products": {
+        const { user } = authenticate(req, ["entrepreneur", "organizer"]);
+        const body = await readJson(req);
+        const product = addProduct(state, { ...body, standId: targetStandId(user, body.standId) });
+        persist();
+        return json(res, 200, { product, snapshot: getSnapshot(state) });
+      }
+
+      case "POST /api/products/update": {
+        const { user } = authenticate(req, ["entrepreneur", "organizer"]);
+        const body = await readJson(req);
+        assertCanEditProduct(user, body.productId);
+        const product = updateProduct(state, body.productId, body);
+        persist();
+        return json(res, 200, { product, snapshot: getSnapshot(state) });
+      }
+
+      case "POST /api/products/delete": {
+        const { user } = authenticate(req, ["entrepreneur", "organizer"]);
+        const body = await readJson(req);
+        assertCanEditProduct(user, body.productId);
+        removeProduct(state, body.productId);
+        persist();
+        return json(res, 200, { ok: true, snapshot: getSnapshot(state) });
+      }
+
+      case "GET /api/entrepreneurs": {
+        authenticate(req, ["organizer"]);
+        return json(res, 200, accounts.listEntrepreneurs(state));
+      }
+
+      case "POST /api/entrepreneurs": {
+        authenticate(req, ["organizer"]);
+        accounts.registerEntrepreneur(state, await readJson(req));
+        persist();
+        return json(res, 200, accounts.listEntrepreneurs(state));
+      }
+
+      case "POST /api/entrepreneurs/update": {
+        authenticate(req, ["organizer"]);
+        const body = await readJson(req);
+        accounts.updateEntrepreneur(state, body.userId, body);
+        persist();
+        return json(res, 200, accounts.listEntrepreneurs(state));
+      }
+
+      default:
+        return json(res, 404, { error: "API no encontrada" });
+    }
   } catch (error) {
-    return json(res, 400, { error: error.message || "Error" });
+    return json(res, error.status || 400, { error: error.message || "Error" });
   }
 }
 
