@@ -71,6 +71,8 @@ test("el organizador lista y edita emprendedores sin ver hashes", () => {
   assert.equal(item.standName, "Arepas Ana");
   assert.equal(item.productCount, 1);
   assert.equal(item.hash, undefined);
+  assert.equal(item.pagoMovilConfigured, false);
+  assert.equal(Object.values(item).some((value) => value && typeof value === "object"), false, "el organizador no recibe datos de pago móvil");
 
   const { token } = accounts.login(state, { email: "ana@test.com", password: "secreto1" });
   accounts.updateEntrepreneur(state, user.id, { name: "Ana M.", standName: "Arepas Ana 2", phone: "0412", password: "nueva-clave" });

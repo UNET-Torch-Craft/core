@@ -4,11 +4,23 @@ const app = document.querySelector("#app");
 const networkBadge = document.querySelector("#networkBadge");
 const toastEl = document.querySelector("#toast");
 
+// crypto.randomUUID solo existe en contextos seguros (HTTPS o localhost). Por IP en la red local
+// (http://192.168.x.x) no existe y el script moría al arrancar. getRandomValues sí funciona en HTTP.
+function newId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
 const state = {
-  terminalId: saved.terminalId || crypto.randomUUID(),
+  terminalId: saved.terminalId || newId(),
   token: saved.token || null,
   user: saved.user || null,
+  stand: saved.stand || null, // el stand propio, con su pago móvil: debe estar disponible sin internet
   snapshot: saved.snapshot || null,
   quota: saved.quota || {},
   queue: saved.queue || [],
@@ -20,7 +32,8 @@ const state = {
   tab: null,
   authMode: "login",
   managedStandId: null,
-  entrepreneurs: []
+  entrepreneurs: [],
+  rateData: null
 };
 
 let syncing = false;
@@ -31,6 +44,7 @@ function persist() {
     terminalId: state.terminalId,
     token: state.token,
     user: state.user,
+    stand: state.stand,
     snapshot: state.snapshot,
     quota: state.quota,
     queue: state.queue,
@@ -59,6 +73,17 @@ function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
   }[char]));
+}
+
+function formatDateTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("es-VE", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+// "2026-12-11" → "11/12/2026"
+function formatDay(key) {
+  return key ? key.split("-").reverse().join("/") : "—";
 }
 
 let toastTimer = null;
@@ -106,6 +131,43 @@ function updateNetworkBadge() {
     : `● Sin internet · ${pending} guardada${pending === 1 ? "" : "s"}`;
 }
 
+/* ---------- ventanas (modales) ---------- */
+
+let activeModal = null;
+
+function closeModal() {
+  if (!activeModal) return;
+  document.removeEventListener("keydown", activeModal.onKey);
+  activeModal.root.remove();
+  document.body.classList.remove("modal-open");
+  activeModal = null;
+}
+
+// Una sola ventana a la vez. `onBind` recibe el cuerpo para enganchar formularios y botones.
+function openModal({ title, html, onBind }) {
+  closeModal();
+  const root = document.createElement("div");
+  root.className = "modal-backdrop";
+  root.innerHTML = `
+    <div class="modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+      <header class="modal-head">
+        <h3>${escapeHtml(title)}</h3>
+        <button type="button" class="ghost modal-close" aria-label="Cerrar">✕</button>
+      </header>
+      <div class="modal-body">${html}</div>
+    </div>`;
+  const onKey = (event) => { if (event.key === "Escape") closeModal(); };
+  root.addEventListener("mousedown", (event) => { if (event.target === root) closeModal(); });
+  root.querySelector(".modal-close").addEventListener("click", closeModal);
+  root.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", closeModal));
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(root);
+  document.body.classList.add("modal-open");
+  activeModal = { root, onKey };
+  onBind?.(root.querySelector(".modal-body"));
+  root.querySelector("input:not([disabled]), select, textarea")?.focus();
+}
+
 /* ---------- datos del servidor ---------- */
 
 // El stock visible descuenta lo vendido en este equipo que el servidor aún no conoce.
@@ -127,6 +189,14 @@ function adoptSnapshot(snapshot) {
 async function refreshSnapshot() {
   try {
     adoptSnapshot(await api("/api/bootstrap"));
+  } catch {}
+}
+
+async function refreshStand() {
+  if (!isEntrepreneur()) return;
+  try {
+    state.stand = await api("/api/stand");
+    persist();
   } catch {}
 }
 
@@ -154,11 +224,13 @@ async function validateSession() {
 function endSession() {
   state.token = null;
   state.user = null;
+  state.stand = null;
   state.quota = {};
   state.cart = {};
   state.tab = null;
   state.managedStandId = null;
   state.forceOffline = false;
+  closeModal();
   persist();
 }
 
@@ -317,7 +389,65 @@ function armedClick(button, action) {
   }, 4000));
 }
 
+// Tabla tipo hoja de cálculo. Las celdas llegan como HTML ya escapado por quien llama.
+function dataTable({ columns, rows, foot = null, empty = "Aún no hay datos." }) {
+  if (rows.length === 0) return `<p class="small empty">${empty}</p>`;
+  const cell = (tag, value, index) => `<${tag}${columns[index].num ? ' class="num"' : ""}>${value}</${tag}>`;
+  return `
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr>${columns.map((column, index) => cell("th", column.label, index)).join("")}</tr></thead>
+        <tbody>${rows.map((row) => `<tr>${row.map((value, index) => cell("td", value, index)).join("")}</tr>`).join("")}</tbody>
+        ${foot ? `<tfoot><tr>${foot.map((value, index) => cell("td", value, index)).join("")}</tr></tfoot>` : ""}
+      </table>
+    </div>`;
+}
+
+function standInitial(name) {
+  return escapeHtml((String(name || "?").trim()[0] || "?").toUpperCase());
+}
+
+// Imagen del stand o, si no tiene (o no carga), su inicial sobre un fondo de color.
+function standMedia(stand, className = "") {
+  return `
+    <div class="stand-media ${className}">
+      <span class="stand-initial" aria-hidden="true">${standInitial(stand?.name)}</span>
+      ${stand?.imageUrl ? `<img src="${escapeHtml(stand.imageUrl)}" alt="" loading="lazy">` : ""}
+    </div>`;
+}
+
+function bindMediaFallback(scope = app) {
+  scope.querySelectorAll(".stand-media img").forEach((img) => img.addEventListener("error", () => img.remove()));
+}
+
 /* ---------- inicio / cuentas ---------- */
+
+function carouselHtml(stands) {
+  return `
+    <div class="carousel" data-carousel>
+      <button type="button" class="carousel-nav prev" aria-label="Anterior" data-dir="-1">‹</button>
+      <div class="carousel-track" tabindex="0">
+        ${stands.map((stand) => `
+          <a class="stand-slide" href="/?catalog=${encodeURIComponent(stand.id)}">
+            ${standMedia(stand, "slide-media")}
+            <div class="slide-body">
+              <strong>${escapeHtml(stand.name)}</strong>
+              <span class="small">${escapeHtml(stand.description || "Mira lo que ofrece este stand.")}</span>
+            </div>
+          </a>`).join("")}
+      </div>
+      <button type="button" class="carousel-nav next" aria-label="Siguiente" data-dir="1">›</button>
+    </div>`;
+}
+
+function bindCarousel() {
+  app.querySelectorAll("[data-carousel]").forEach((carousel) => {
+    const track = carousel.querySelector(".carousel-track");
+    carousel.querySelectorAll(".carousel-nav").forEach((button) => button.addEventListener("click", () => {
+      track.scrollBy({ left: Number(button.dataset.dir) * Math.max(240, track.clientWidth * 0.8), behavior: "smooth" });
+    }));
+  });
+}
 
 async function loginView() {
   const stands = state.snapshot?.stands || [];
@@ -328,20 +458,20 @@ async function loginView() {
   const registering = state.authMode === "register";
 
   app.innerHTML = `
-    <section class="hero card">
-      <div>
+    <section class="landing">
+      <div class="landing-copy">
         <p class="kicker">Punto de venta para la feria</p>
         <h2>Cobra, lleva tu inventario y cierra el día sin cuadernos.</h2>
-        <p>Toca lo que vendiste, elige cómo te pagaron y sigue atendiendo. La app calcula los bolívares con la tasa del día, el vuelto y el stock que te queda. Si se cae el internet, sigues vendiendo: las ventas se guardan y se envían solas al volver.</p>
+        <p>Toca lo que vendiste, elige cómo te pagaron y sigue atendiendo. La app calcula los bolívares con la tasa del día y el stock que te queda. Si se cae el internet, sigues vendiendo: las ventas se guardan y se envían solas al volver.</p>
         <ol class="steps">
           <li><strong>Crea tu cuenta</strong> con tu correo y el nombre de tu stand.</li>
-          <li><strong>Carga tus productos</strong> con precio en USD y cantidad.</li>
+          <li><strong>Carga tus productos</strong> con precio en USD y registra tu stock con órdenes.</li>
           <li><strong>Vende</strong> tocando cada producto.</li>
-          <li><strong>Cierra el día</strong> y mira cuánto vendiste y dónde quedó el dinero.</li>
+          <li><strong>Revisa tus ventas</strong> y mira cuánto vendiste y dónde quedó el dinero.</li>
         </ol>
         <p class="small">¿Organizas la feria? Entra con tu cuenta de organizador para gestionar emprendedores, la tasa del día y el cierre general.</p>
       </div>
-      <div class="auth-box">
+      <div class="auth-modal card">
         <div class="seg">
           <button type="button" class="${registering ? "" : "active"}" data-auth="login">Iniciar sesión</button>
           <button type="button" class="${registering ? "active" : ""}" data-auth="register">Crear cuenta</button>
@@ -369,15 +499,16 @@ async function loginView() {
       </div>
     </section>
     ${stands.length ? `
-      <section class="section card">
-        <h3>Catálogos de los stands</h3>
-        <p class="small">Lo que ve un comprador. Cada enlace puede convertirse en un QR del stand.</p>
-        <div class="stand-links">
-          ${stands.map((stand) => `<a class="chip" href="/?catalog=${encodeURIComponent(stand.id)}">${escapeHtml(stand.name)}</a>`).join("")}
-        </div>
+      <section class="catalog-section">
+        <div class="kicker">CATÁLOGO</div>
+        <h3>Conoce los stands de la feria</h3>
+        <p class="small">Toca un stand para ver lo que vende. Cada catálogo tiene su enlace para convertirlo en un QR.</p>
+        ${carouselHtml(stands)}
       </section>` : ""}
   `;
 
+  bindCarousel();
+  bindMediaFallback();
   app.querySelectorAll("[data-auth]").forEach((button) => button.addEventListener("click", () => {
     state.authMode = button.dataset.auth;
     render();
@@ -408,6 +539,7 @@ async function submitAuth(event, path) {
     state.tab = null;
     persist();
     await refreshSnapshot();
+    await refreshStand();
     await refreshQuota();
     await syncQueue();
     await ensureOfflineBuffer();
@@ -422,132 +554,334 @@ async function submitAuth(event, path) {
 
 /* ---------- inventario (emprendedor y organizador) ---------- */
 
+const ORDER_KINDS = {
+  ingreso: { label: "Ingreso", className: "in" },
+  merma: { label: "Merma / salida", className: "out" },
+  inicial: { label: "Stock inicial", className: "init" }
+};
+
 function inventoryHtml(standId) {
   const products = productsForStand(standId);
   const rate = Number(state.snapshot?.rate || 0);
   const offline = !effectiveOnline();
   return `
     ${offline ? '<div class="notice warn">Necesitas internet para cambiar el inventario. Mientras tanto puedes seguir vendiendo.</div>' : ""}
-    <form class="inv-add" data-inv-add="${escapeHtml(standId)}">
-      <h3>Agregar producto</h3>
-      <div class="inv-row">
-        <label>Nombre<input name="name" required maxlength="60" placeholder="Ej. Empanada de queso"></label>
-        <label>Precio (USD)<input name="priceUsd" type="number" step="0.01" min="0.01" required placeholder="2.50"></label>
-        <label>Cantidad en stock<input name="stock" type="number" step="1" min="0" required placeholder="20"></label>
-        <button class="primary" ${offline ? "disabled" : ""}>Agregar</button>
+    <div class="section-head">
+      <h3>Productos (${products.length})</h3>
+      <div class="actions">
+        <button type="button" class="primary" data-product-new="${escapeHtml(standId)}" ${offline ? "disabled" : ""}>+ Nuevo producto</button>
+        <button type="button" data-order-new="${escapeHtml(standId)}" ${offline || !products.length ? "disabled" : ""}>+ Orden de stock</button>
       </div>
-    </form>
-    <h3>Productos (${products.length})</h3>
-    ${products.map((product) => `
-      <form class="inv-item" data-inv-save="${escapeHtml(product.id)}">
-        <div class="inv-row">
-          <label>Nombre<input name="name" value="${escapeHtml(product.name)}" required maxlength="60"></label>
-          <label>Precio (USD)<input name="priceUsd" type="number" step="0.01" min="0.01" value="${inputNumber(product.priceUsd)}" required></label>
-          <label>Stock<input name="stock" type="number" step="1" min="0" value="${product.stock}" required></label>
-          <div class="inv-actions">
-            <button ${offline ? "disabled" : ""}>Guardar</button>
-            <button type="button" class="danger" data-inv-delete="${escapeHtml(product.id)}" ${offline ? "disabled" : ""}>Eliminar</button>
-          </div>
-        </div>
-        <div class="small">Se cobra a Bs ${money(product.priceUsd * rate)} con la tasa de hoy.</div>
-      </form>`).join("") || '<p class="small">Aún no hay productos. Agrega el primero arriba.</p>'}
+    </div>
+    ${dataTable({
+      columns: [
+        { label: "Producto" },
+        { label: "Precio USD", num: true },
+        { label: "Precio Bs", num: true },
+        { label: "Stock", num: true },
+        { label: "" }
+      ],
+      rows: products.map((product) => [
+        `<strong>${escapeHtml(product.name)}</strong>`,
+        `$ ${money(product.priceUsd)}`,
+        `Bs ${money(product.priceUsd * rate)}`,
+        product.stock === 0 ? '<span class="pill out">Agotado</span>' : `<strong>${product.stock}</strong>`,
+        `<div class="row-actions">
+           <button type="button" class="ghost" data-order-new="${escapeHtml(standId)}" data-product="${escapeHtml(product.id)}" ${offline ? "disabled" : ""}>+ Stock</button>
+           <button type="button" class="ghost" data-product-edit="${escapeHtml(product.id)}" ${offline ? "disabled" : ""}>Editar</button>
+         </div>`
+      ]),
+      empty: "Aún no hay productos. Crea el primero con “Nuevo producto”."
+    })}
+    <p class="small">El stock cambia solo con órdenes: cada ingreso o salida queda en el historial.</p>
+    <div class="section-head spaced-top">
+      <h3>Historial de órdenes de stock</h3>
+    </div>
+    <div id="ordersTable"><p class="small">Cargando…</p></div>
   `;
 }
 
-async function mutateProducts(path, body, message) {
+function ordersTableHtml(orders) {
+  return dataTable({
+    columns: [{ label: "Fecha" }, { label: "Tipo" }, { label: "Detalle" }, { label: "Nota" }, { label: "Registró" }],
+    rows: orders.map((order) => {
+      const kind = ORDER_KINDS[order.kind] || { label: order.kind, className: "" };
+      return [
+        escapeHtml(formatDateTime(order.createdAt)),
+        `<span class="pill ${kind.className}">${escapeHtml(kind.label)}</span>`,
+        order.lines.map((line) =>
+          `${escapeHtml(line.productName)} <strong class="delta ${line.delta > 0 ? "in" : "out"}">${line.delta > 0 ? "+" : "−"}${Math.abs(line.delta)}</strong> <span class="small">(${line.stockBefore} → ${line.stockAfter})</span>`
+        ).join("<br>"),
+        escapeHtml(order.note || "—"),
+        escapeHtml(order.createdBy?.name || "—")
+      ];
+    }),
+    empty: "Todavía no hay órdenes."
+  });
+}
+
+async function loadOrders(standId) {
+  const target = app.querySelector("#ordersTable");
+  if (!target) return;
+  try {
+    const orders = await api(`/api/stock-orders?standId=${encodeURIComponent(standId)}`);
+    target.innerHTML = ordersTableHtml(orders);
+  } catch (error) {
+    target.innerHTML = `<div class="notice warn">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+// Tras cambiar productos o stock: el snapshot manda, y la caja re-aparta lo que haga falta.
+async function afterInventoryChange(snapshot, message) {
   const scrollY = window.scrollY;
-  const payload = await post(path, body);
-  adoptSnapshot(payload.snapshot);
+  adoptSnapshot(snapshot);
   if (isEntrepreneur()) await ensureOfflineBuffer();
+  closeModal();
   notify(message, "good");
   await render();
   window.scrollTo(0, scrollY);
 }
 
-function bindInventory() {
-  app.querySelectorAll("form[data-inv-add], form[data-inv-save]").forEach((form) => {
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const data = Object.fromEntries(new FormData(form));
-      try {
-        if (form.dataset.invAdd !== undefined) {
-          await mutateProducts("/api/products", { ...data, standId: form.dataset.invAdd }, `Producto "${data.name}" agregado.`);
-        } else {
-          await mutateProducts("/api/products/update", { ...data, productId: form.dataset.invSave }, "Cambios guardados.");
+function productModal(standId, productId = null) {
+  const product = productId ? productsForStand(standId).find((item) => item.id === productId) : null;
+  const rate = Number(state.snapshot?.rate || 0);
+  openModal({
+    title: product ? "Editar producto" : "Nuevo producto",
+    html: `
+      <form id="productForm" class="form-grid">
+        <label>Nombre<input name="name" required maxlength="60" placeholder="Ej. Empanada de queso" value="${escapeHtml(product?.name || "")}"></label>
+        <label>Precio (USD)<input name="priceUsd" type="number" step="0.01" min="0.01" required placeholder="2.50" value="${product ? inputNumber(product.priceUsd) : ""}"></label>
+        <p class="small" id="bsPreview"></p>
+        ${product
+          ? `<div class="notice">Stock actual: <strong>${product.stock}</strong>. Para cambiarlo registra una orden de stock.</div>`
+          : `<label>Stock inicial<input name="stock" type="number" step="1" min="0" required value="0"></label>
+             <p class="small">Queda registrado como la primera orden del historial.</p>`}
+        <div class="modal-actions">
+          ${product ? '<button type="button" class="danger" id="deleteProduct">Eliminar</button>' : ""}
+          <span class="spacer"></span>
+          <button type="button" class="ghost" data-close>Cancelar</button>
+          <button class="primary">${product ? "Guardar cambios" : "Crear producto"}</button>
+        </div>
+      </form>`,
+    onBind(body) {
+      const form = body.querySelector("#productForm");
+      const preview = body.querySelector("#bsPreview");
+      const updatePreview = () => {
+        const price = Number(form.priceUsd.value || 0);
+        preview.textContent = price > 0 ? `Se cobra a Bs ${money(price * rate)} con la tasa de hoy.` : "";
+      };
+      form.priceUsd.addEventListener("input", updatePreview);
+      updatePreview();
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const data = Object.fromEntries(new FormData(form));
+        try {
+          const payload = product
+            ? await post("/api/products/update", { ...data, productId: product.id })
+            : await post("/api/products", { ...data, standId });
+          await afterInventoryChange(payload.snapshot, product ? "Cambios guardados." : `Producto "${data.name}" creado.`);
+          if (!product) loadOrders(standId);
+        } catch (error) {
+          notify(error.message, "bad");
         }
-      } catch (error) {
-        notify(error.message, "bad");
-      }
-    });
+      });
+
+      const del = body.querySelector("#deleteProduct");
+      del?.addEventListener("click", () => armedClick(del, async () => {
+        try {
+          const payload = await post("/api/products/delete", { productId: product.id });
+          await afterInventoryChange(payload.snapshot, "Producto eliminado.");
+        } catch (error) {
+          notify(error.message, "bad");
+        }
+      }));
+    }
   });
-  app.querySelectorAll("[data-inv-delete]").forEach((button) => button.addEventListener("click", () => {
-    armedClick(button, async () => {
-      try {
-        await mutateProducts("/api/products/delete", { productId: button.dataset.invDelete }, "Producto eliminado.");
-      } catch (error) {
-        notify(error.message, "bad");
-      }
-    });
-  }));
 }
 
-/* ---------- cierre del día ---------- */
+function orderModal(standId, productId = null) {
+  const products = productsForStand(standId);
+  if (!products.length) return notify("Primero crea un producto.", "bad");
+
+  const lineHtml = (selected) => `
+    <div class="order-line">
+      <select name="productId" aria-label="Producto">
+        ${products.map((product) => `<option value="${escapeHtml(product.id)}" ${product.id === selected ? "selected" : ""}>${escapeHtml(product.name)} (stock ${product.stock})</option>`).join("")}
+      </select>
+      <input name="qty" type="number" min="1" step="1" placeholder="Cant." aria-label="Cantidad" required>
+      <button type="button" class="ghost" data-remove-line aria-label="Quitar línea">✕</button>
+    </div>`;
+
+  openModal({
+    title: "Orden de stock",
+    html: `
+      <form id="orderForm" class="form-grid">
+        <label>Tipo
+          <select name="kind">
+            <option value="ingreso">Ingreso de mercancía (suma)</option>
+            <option value="merma">Merma o salida (resta)</option>
+          </select>
+        </label>
+        <div class="order-lines" id="orderLines">${lineHtml(productId || products[0].id)}</div>
+        <button type="button" class="ghost" id="addLine">+ Agregar otro producto</button>
+        <label>Nota (opcional)<input name="note" maxlength="120" placeholder="Ej. Compra del lunes, se derramó, conteo"></label>
+        <div class="modal-actions">
+          <span class="spacer"></span>
+          <button type="button" class="ghost" data-close>Cancelar</button>
+          <button class="primary">Registrar orden</button>
+        </div>
+      </form>`,
+    onBind(body) {
+      const form = body.querySelector("#orderForm");
+      const lines = body.querySelector("#orderLines");
+      const sync = () => lines.querySelectorAll("[data-remove-line]").forEach((button) => { button.hidden = lines.children.length === 1; });
+      lines.addEventListener("click", (event) => {
+        const remove = event.target.closest("[data-remove-line]");
+        if (remove) { remove.closest(".order-line").remove(); sync(); }
+      });
+      body.querySelector("#addLine").addEventListener("click", () => {
+        lines.insertAdjacentHTML("beforeend", lineHtml(products[0].id));
+        sync();
+        lines.lastElementChild.querySelector("input").focus();
+      });
+      sync();
+      lines.querySelector("input").focus();
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const rows = [...lines.querySelectorAll(".order-line")].map((row) => ({
+          productId: row.querySelector("select").value,
+          qty: Number(row.querySelector("input").value)
+        }));
+        try {
+          const payload = await post("/api/stock-orders", { standId, kind: form.kind.value, note: form.note.value, lines: rows });
+          await afterInventoryChange(payload.snapshot, "Orden registrada.");
+          loadOrders(standId);
+        } catch (error) {
+          notify(error.message, "bad");
+        }
+      });
+    }
+  });
+}
+
+function bindInventory(standId) {
+  app.querySelectorAll("[data-product-new]").forEach((button) => button.addEventListener("click", () => productModal(button.dataset.productNew)));
+  app.querySelectorAll("[data-product-edit]").forEach((button) => button.addEventListener("click", () => productModal(standId, button.dataset.productEdit)));
+  app.querySelectorAll("[data-order-new]").forEach((button) => button.addEventListener("click", () => orderModal(button.dataset.orderNew, button.dataset.product || null)));
+  if (effectiveOnline()) loadOrders(standId);
+  else app.querySelector("#ordersTable").innerHTML = '<div class="notice warn">El historial necesita internet.</div>';
+}
+
+/* ---------- cierre / ventas ---------- */
 
 function paymentLabel(method) {
   return { efectivo: "Efectivo", pago_movil: "Pago móvil", divisas: "Divisas" }[method] || method;
 }
 
-function closingRows(bucket, labeler = (value) => value) {
+// Tabla de dinero por categoría (destino o método), con fila de totales.
+function moneyTable(bucket, { label, total, labeler = (value) => value, empty }) {
   const rows = Object.entries(bucket || {}).sort((a, b) => b[1].totalUsd - a[1].totalUsd);
-  if (rows.length === 0) return '<p class="small">Aún no hay ventas sincronizadas.</p>';
-  return rows.map(([key, summary]) => `
-    <div class="report-row">
-      <div>
-        <strong>${escapeHtml(labeler(key))}</strong>
-        <div class="small">${summary.salesCount} venta${summary.salesCount === 1 ? "" : "s"}</div>
-      </div>
-      <div>
-        <strong>$ ${money(summary.totalUsd)}</strong>
-        <div class="small">Bs ${money(summary.totalBs)}</div>
-      </div>
-    </div>`).join("");
+  return dataTable({
+    columns: [{ label }, { label: "Ventas", num: true }, { label: "USD", num: true }, { label: "Bs", num: true }],
+    rows: rows.map(([key, summary]) => [escapeHtml(labeler(key)), summary.salesCount, `$ ${money(summary.totalUsd)}`, `Bs ${money(summary.totalBs)}`]),
+    foot: ["Total", total.salesCount, `$ ${money(total.totalUsd)}`, `Bs ${money(total.totalBs)}`],
+    empty
+  });
 }
 
 function closingHtml(reports, { standId = null } = {}) {
-  const products = standId ? productsForStand(standId) : (state.snapshot?.products || []);
+  const mine = Boolean(standId);
+  const general = reports.general;
+  const products = mine ? productsForStand(standId) : (state.snapshot?.products || []);
+  const standNames = Object.fromEntries((state.snapshot?.stands || []).map((stand) => [stand.id, stand.name]));
+  const noSales = "Aún no hay ventas sincronizadas.";
+
+  const ledgerColumns = [
+    { label: "Hora" },
+    ...(mine ? [] : [{ label: "Stand" }]),
+    { label: "Productos" },
+    { label: "Pago" },
+    { label: "Dinero en" },
+    { label: "Ref." },
+    { label: "USD", num: true },
+    { label: "Bs", num: true }
+  ];
+
   return `
-    <div class="kicker">CIERRE DEL DÍA</div>
-    <h2>${standId ? "Así te fue hoy" : "Terminó la locura. Esto fue lo que pasó."}</h2>
+    <div class="kicker">${mine ? "MIS VENTAS" : "CIERRE DEL DÍA"}</div>
+    <h2>${mine ? "Así te va vendiendo" : "Terminó la locura. Esto fue lo que pasó."}</h2>
     <div class="metrics">
-      <div class="metric"><span class="small">Ventas</span><strong>${reports.general.salesCount}</strong></div>
-      <div class="metric"><span class="small">Total USD</span><strong>$ ${money(reports.general.totalUsd)}</strong></div>
-      <div class="metric"><span class="small">Equivalente en Bs</span><strong>${money(reports.general.totalBs)}</strong></div>
+      <div class="metric"><span class="small">Ventas</span><strong>${general.salesCount}</strong></div>
+      <div class="metric"><span class="small">Total USD</span><strong>$ ${money(general.totalUsd)}</strong></div>
+      <div class="metric"><span class="small">Equivalente en Bs</span><strong>${money(general.totalBs)}</strong></div>
+      <div class="metric"><span class="small">Venta promedio</span><strong>$ ${money(general.salesCount ? general.totalUsd / general.salesCount : 0)}</strong></div>
     </div>
-    <hr>
-    <h3>¿Dónde debería estar el dinero?</h3>
-    ${closingRows(reports.general.byDestination)}
-    <hr>
-    <h3>Cómo pagaron</h3>
-    ${closingRows(reports.general.paymentTotals, paymentLabel)}
-    <hr>
-    <h3>Lo más vendido</h3>
-    ${(reports.general.topProducts || []).slice(0, 5).map((product, index) => `
-      <div class="report-row"><span>${index + 1}. ${escapeHtml(product.name)}</span><strong>${product.qty} uds.</strong></div>
-    `).join("") || '<p class="small">Aún no hay ventas sincronizadas.</p>'}
-    ${standId ? "" : `
-      <hr>
-      <h3>Por stand</h3>
-      ${reports.stands.map((stand) => `
-        <div class="report-row">
-          <div>
-            <strong>${escapeHtml(stand.standName)}</strong>
-            <div class="small">${stand.salesCount} ventas · Efectivo ${stand.byPayment.efectivo || 0} · Móvil ${stand.byPayment.pago_movil || 0} · Divisas ${stand.byPayment.divisas || 0}</div>
-          </div>
-          <div><strong>$ ${money(stand.totalUsd)}</strong><div class="small">Bs ${money(stand.totalBs)}</div></div>
-        </div>`).join("")}`}
-    <hr>
-    <h3>Inventario restante</h3>
-    ${products.map((product) => `<div class="report-row"><span>${escapeHtml(product.name)}</span><strong>${product.stock}</strong></div>`).join("") || '<p class="small">Sin productos.</p>'}
+
+    <div class="grid spaced-top">
+      <div class="col-6">
+        <h3>¿Dónde debería estar el dinero?</h3>
+        ${moneyTable(general.byDestination, { label: "Destino", total: general, empty: noSales })}
+      </div>
+      <div class="col-6">
+        <h3>Cómo pagaron</h3>
+        ${moneyTable(general.paymentTotals, { label: "Método", total: general, labeler: paymentLabel, empty: noSales })}
+      </div>
+    </div>
+
+    <h3 class="spaced-top">Libro de ventas</h3>
+    ${dataTable({
+      columns: ledgerColumns,
+      rows: (reports.recentSales || []).map((sale) => [
+        escapeHtml(formatDateTime(sale.createdAt)),
+        ...(mine ? [] : [escapeHtml(sale.standName)]),
+        sale.items.map((item) => `${item.qty}× ${escapeHtml(item.name)}`).join(", "),
+        escapeHtml(paymentLabel(sale.method)),
+        escapeHtml(sale.destination),
+        sale.reference ? `<code>${escapeHtml(sale.reference)}</code>` : "—",
+        `$ ${money(sale.totalUsd)}`,
+        `Bs ${money(sale.totalBs)}`
+      ]),
+      empty: noSales
+    })}
+
+    <div class="grid spaced-top">
+      <div class="col-6">
+        <h3>Lo más vendido</h3>
+        ${dataTable({
+          columns: [{ label: "#", num: true }, { label: "Producto" }, { label: "Unidades", num: true }],
+          rows: (general.topProducts || []).slice(0, 8).map((product, index) => [index + 1, escapeHtml(product.name), product.qty]),
+          empty: noSales
+        })}
+      </div>
+      <div class="col-6">
+        <h3>Inventario restante</h3>
+        ${dataTable({
+          columns: [{ label: "Producto" }, ...(mine ? [] : [{ label: "Stand" }]), { label: "Stock", num: true }],
+          rows: products.map((product) => [
+            escapeHtml(product.name),
+            ...(mine ? [] : [escapeHtml(standNames[product.standId] || "")]),
+            product.stock === 0 ? '<span class="pill out">Agotado</span>' : product.stock
+          ]),
+          empty: "Sin productos."
+        })}
+      </div>
+    </div>
+    ${mine ? "" : `
+      <h3 class="spaced-top">Por stand</h3>
+      ${dataTable({
+        columns: [
+          { label: "Stand" }, { label: "Ventas", num: true }, { label: "Efectivo", num: true }, { label: "Pago móvil", num: true },
+          { label: "Divisas", num: true }, { label: "USD", num: true }, { label: "Bs", num: true }
+        ],
+        rows: reports.stands.map((stand) => [
+          `<strong>${escapeHtml(stand.standName)}</strong>`, stand.salesCount, stand.byPayment.efectivo || 0,
+          stand.byPayment.pago_movil || 0, stand.byPayment.divisas || 0, `$ ${money(stand.totalUsd)}`, `Bs ${money(stand.totalBs)}`
+        ]),
+        foot: ["Total", general.salesCount, "", "", "", `$ ${money(general.totalUsd)}`, `Bs ${money(general.totalBs)}`],
+        empty: "Aún no hay stands."
+      })}`}
   `;
 }
 
@@ -560,7 +894,7 @@ async function loadClosing(standId = null) {
     target.innerHTML = closingHtml(reports, { standId });
   } catch (error) {
     const local = state.history.length;
-    target.innerHTML = `<div class="notice warn">${escapeHtml(error.message)} El cierre se arma cuando vuelva la conexión${standId ? ` — en este equipo hay ${local} venta${local === 1 ? "" : "s"} guardada${local === 1 ? "" : "s"}` : ""}.</div>`;
+    target.innerHTML = `<div class="notice warn">${escapeHtml(error.message)} Las ventas se arman cuando vuelva la conexión${standId ? ` — en este equipo hay ${local} venta${local === 1 ? "" : "s"} guardada${local === 1 ? "" : "s"}` : ""}.</div>`;
   }
 }
 
@@ -611,18 +945,26 @@ function localMobileReferenceExists(ref) {
   );
 }
 
+// El pago móvil es del emprendedor: el dinero queda siempre en la cuenta que él configuró.
+function pagoMovilLabel() {
+  const pago = state.stand?.pagoMovil;
+  return pago ? `${pago.bank} · ${pago.phone}` : null;
+}
+
 async function checkout() {
   const { totalUsd, totalBs } = cartTotals();
   if (totalUsd <= 0) return notify("Agrega al menos un producto.", "bad");
 
   const method = app.querySelector("#paymentMethod").value;
   const reference = app.querySelector("#mobileRef")?.value?.trim() || "";
-  const destination = app.querySelector("#paymentDestination")?.value?.trim() || "Sin especificar";
   const receivedBs = Number(app.querySelector("#receivedBs")?.value || 0);
   const receivedUsd = Number(app.querySelector("#receivedUsd")?.value || 0);
   const rate = Number(state.snapshot?.rate || 0);
 
+  let destination = app.querySelector("#paymentDestination")?.value?.trim() || "Sin especificar";
   if (method === "pago_movil") {
+    destination = pagoMovilLabel();
+    if (!destination) return notify("Configura tu pago móvil en la pestaña Configuración para cobrar así.", "bad");
     if (!reference) return notify("La referencia de pago móvil es obligatoria.", "bad");
     if (localMobileReferenceExists(reference)) return notify("Esa referencia de pago móvil ya se usó.", "bad");
   }
@@ -657,7 +999,7 @@ async function checkout() {
   }
 
   const sale = {
-    id: crypto.randomUUID(),
+    id: newId(),
     terminalId: state.terminalId,
     standId: state.user.standId,
     createdAt: new Date().toISOString(),
@@ -700,7 +1042,6 @@ async function checkout() {
 }
 
 function paymentDestinationOptions(method) {
-  if (method === "pago_movil") return ["Pago móvil principal", "Mercantil", "Banesco", "Cuenta de tercero"];
   if (method === "divisas") return ["Caja USD", "Binance", "Bancolombia / Nequi", "Cuenta de tercero"];
   return ["Caja Bs", "Caja USD", "Caja mixta"];
 }
@@ -717,10 +1058,17 @@ function renderPaymentFields() {
     </label>`;
 
   if (method === "pago_movil") {
-    fields.innerHTML = `
-      ${destination}
+    const pago = state.stand?.pagoMovil;
+    fields.innerHTML = pago ? `
+      <div class="pago-card">
+        <span class="small">El cliente paga a</span>
+        <strong>${escapeHtml(pago.bank)}</strong>
+        <span>${escapeHtml(pago.phone)} · ${escapeHtml(pago.idNumber)}</span>
+      </div>
       <label>Referencia del pago<input id="mobileRef" placeholder="Ej. 834921" autocomplete="off"></label>
-      <div class="notice">Monto exacto: Bs ${money(totalBs)}</div>`;
+      <div class="notice">Monto exacto: Bs ${money(totalBs)}</div>` : `
+      <div class="notice warn">Aún no configuras tu pago móvil. <button type="button" class="link" data-go-settings>Configúralo aquí</button> para cobrar con él.</div>`;
+    fields.querySelector("[data-go-settings]")?.addEventListener("click", () => { state.tab = "settings"; render(); });
   } else if (method === "divisas") {
     fields.innerHTML = `
       ${destination}
@@ -735,7 +1083,8 @@ function renderPaymentFields() {
 
   const update = () => {
     const preview = app.querySelector("#changePreview");
-    if (!preview || method === "pago_movil") return;
+    if (!preview) return;
+    if (method === "pago_movil") { preview.textContent = ""; return; }
     const bs = Number(app.querySelector("#receivedBs")?.value || 0);
     const usd = Number(app.querySelector("#receivedUsd")?.value || 0);
     const rate = Number(state.snapshot?.rate || 0);
@@ -819,10 +1168,82 @@ function sellTabHtml() {
     </div>`;
 }
 
+const BANKS = ["Banesco", "Mercantil", "Banco de Venezuela", "BBVA Provincial", "BNC", "Bancamiga", "Banplus", "Banco del Tesoro", "Bancaribe", "Banco Exterior"];
+
+// Lo que el emprendedor gestiona por sí mismo: su ficha en el catálogo y su pago móvil.
+function settingsHtml() {
+  const stand = state.stand;
+  if (!stand) {
+    return `<section class="section card"><div class="notice warn">${effectiveOnline() ? "Cargando tu configuración…" : "Necesitas internet para cargar tu configuración."}</div></section>`;
+  }
+  const pago = stand.pagoMovil;
+  return `
+    <div class="grid">
+      <section class="section card col-6">
+        <h2>Mi stand en el catálogo</h2>
+        <p class="small">Esto es lo que ve el comprador: tu descripción y tu imagen.</p>
+        <form id="profileForm" class="form-grid">
+          <label>¿Qué ofreces?<textarea name="description" rows="3" maxlength="200" placeholder="Ej. Café de altura, brownies y dulces caseros.">${escapeHtml(stand.description)}</textarea></label>
+          <label>Imagen (enlace, opcional)<input name="imageUrl" maxlength="300" placeholder="https://…" value="${escapeHtml(stand.imageUrl)}"></label>
+          <p class="small">Sin imagen se muestra la inicial de tu stand.</p>
+          <button class="primary">Guardar mi stand</button>
+        </form>
+      </section>
+
+      <section class="section card col-6">
+        <h2>Mi pago móvil</h2>
+        <p class="small">Solo tú gestionas estos datos. Aparecen al cobrar con pago móvil y es donde queda ese dinero en tu cierre.</p>
+        <form id="pagoMovilForm" class="form-grid">
+          <label>Banco<input name="bank" list="bankList" maxlength="40" required placeholder="Ej. Mercantil" value="${escapeHtml(pago?.bank || "")}"></label>
+          <datalist id="bankList">${BANKS.map((bank) => `<option value="${escapeHtml(bank)}"></option>`).join("")}</datalist>
+          <label>Teléfono<input name="phone" type="tel" maxlength="20" required placeholder="0414-1234567" value="${escapeHtml(pago?.phone || "")}"></label>
+          <label>Cédula o RIF<input name="idNumber" maxlength="20" required placeholder="V-12345678" value="${escapeHtml(pago?.idNumber || "")}"></label>
+          <button class="primary">${pago ? "Actualizar pago móvil" : "Guardar pago móvil"}</button>
+          ${pago ? '<button type="button" class="danger" id="clearPago">Quitar pago móvil</button>' : ""}
+        </form>
+      </section>
+    </div>`;
+}
+
+function bindSettings() {
+  const wrap = (form, handler) => form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try { await handler(Object.fromEntries(new FormData(form))); } catch (error) { notify(error.message, "bad"); }
+  });
+
+  wrap(app.querySelector("#profileForm"), async (data) => {
+    const payload = await post("/api/stand", data);
+    state.stand = payload.stand;
+    adoptSnapshot(payload.snapshot);
+    notify("Tu stand se actualizó en el catálogo.", "good");
+    render();
+  });
+
+  wrap(app.querySelector("#pagoMovilForm"), async (data) => {
+    state.stand = (await post("/api/stand/pago-movil", data)).stand;
+    persist();
+    notify("Pago móvil guardado.", "good");
+    render();
+  });
+
+  const clear = app.querySelector("#clearPago");
+  clear?.addEventListener("click", () => armedClick(clear, async () => {
+    try {
+      state.stand = (await post("/api/stand/pago-movil", { bank: "", phone: "", idNumber: "" })).stand;
+      persist();
+      notify("Pago móvil eliminado.", "good");
+      render();
+    } catch (error) {
+      notify(error.message, "bad");
+    }
+  }));
+}
+
 function entrepreneurView() {
   const stand = state.snapshot?.stands?.find((item) => item.id === state.user.standId);
   state.tab = state.tab || "sell";
   const standUrl = `${location.origin}/?catalog=${encodeURIComponent(state.user.standId)}`;
+  const rateInfo = state.snapshot?.rateInfo;
 
   let body = "";
   if (state.tab === "sell") body = sellTabHtml();
@@ -830,11 +1251,13 @@ function entrepreneurView() {
     body = `
       <section class="section card">
         <h2>Mi inventario</h2>
-        <p class="small">Estos son los productos que vendes. El precio es en USD; los bolívares se calculan con la tasa del día (Bs ${money(state.snapshot?.rate)} por USD).</p>
+        <p class="small">Tus productos con precio en USD; los bolívares se calculan con la tasa del día (Bs ${money(state.snapshot?.rate)} por USD).</p>
         ${inventoryHtml(state.user.standId)}
       </section>`;
+  } else if (state.tab === "settings") {
+    body = settingsHtml();
   } else {
-    body = `<section id="reports" class="section card"><h2>Mi cierre del día</h2><p class="small">Cargando…</p></section>`;
+    body = `<section id="reports" class="section card"><h2>Mis ventas</h2><p class="small">Cargando…</p></section>`;
   }
 
   app.innerHTML = `
@@ -842,12 +1265,12 @@ function entrepreneurView() {
       <section class="toolbar card">
         <div>
           <div class="kicker">${escapeHtml(stand?.name || "Mi stand")}</div>
-          <div class="small">${escapeHtml(state.user.name)} · tasa ${money(state.snapshot?.rate)} Bs por USD · <a href="${escapeHtml(standUrl)}" target="_blank" rel="noopener">catálogo público</a></div>
+          <div class="small">${escapeHtml(state.user.name)} · tasa ${money(state.snapshot?.rate)} Bs por USD${rateInfo?.source === "dolarapi" ? " (BCV)" : ""} · <a href="${escapeHtml(standUrl)}" target="_blank" rel="noopener">catálogo público</a></div>
         </div>
         <div class="actions"><button id="logoutBtn" class="ghost">Cerrar sesión</button></div>
       </section>
       ${offlineBanner()}
-      ${tabsHtml([["sell", "Vender"], ["inventory", "Mi inventario"], ["closing", "Mi cierre del día"]])}
+      ${tabsHtml([["sell", "Vender"], ["inventory", "Mi inventario"], ["closing", "Mis ventas"], ["settings", "Configuración"]])}
       ${body}
       ${demoPanel()}
     </div>`;
@@ -860,7 +1283,10 @@ function entrepreneurView() {
     app.querySelector("#paymentMethod").addEventListener("change", renderPaymentFields);
     renderPaymentFields();
   } else if (state.tab === "inventory") {
-    bindInventory();
+    bindInventory(state.user.standId);
+  } else if (state.tab === "settings") {
+    if (!state.stand && effectiveOnline()) refreshStand().then(() => { if (state.tab === "settings" && state.stand) render(); });
+    bindSettings();
   } else {
     loadClosing(state.user.standId);
   }
@@ -872,29 +1298,64 @@ function organizerEntrepreneursHtml() {
   if (state.managedStandId) return managedEntrepreneurHtml();
   return `
     <section class="section card">
-      <h2>Emprendedores</h2>
-      ${state.entrepreneurs.map((item) => `
-        <div class="report-row">
-          <div>
-            <strong>${escapeHtml(item.standName)}</strong>
-            <div class="small">${escapeHtml(item.owner)} · ${escapeHtml(item.email)}${item.phone ? ` · ${escapeHtml(item.phone)}` : ""}</div>
-            <div class="small">${item.productCount} producto${item.productCount === 1 ? "" : "s"} · ${item.salesCount} venta${item.salesCount === 1 ? "" : "s"} · $ ${money(item.totalUsd)}</div>
-          </div>
-          <button type="button" data-manage="${escapeHtml(item.standId)}">Gestionar</button>
-        </div>`).join("") || '<p class="small">Aún no hay emprendedores. Se registran solos desde el inicio o puedes crearlos aquí abajo.</p>'}
-      <hr>
-      <details>
-        <summary>Crear un emprendedor</summary>
-        <form id="newEntrepreneurForm" class="form-grid spaced">
-          <label>Nombre<input name="name" required maxlength="60"></label>
-          <label>Nombre del stand<input name="standName" required maxlength="60"></label>
-          <label>Teléfono (opcional)<input name="phone" type="tel" maxlength="30"></label>
-          <label>Correo<input name="email" type="email" required></label>
-          <label>Contraseña inicial (mínimo 6 caracteres)<input name="password" type="text" minlength="6" required autocomplete="off"></label>
-          <button class="primary">Crear emprendedor</button>
-        </form>
-      </details>
+      <div class="section-head">
+        <h2>Emprendedores (${state.entrepreneurs.length})</h2>
+        <div class="actions"><button type="button" class="primary" id="newEntrepreneurBtn">+ Crear emprendedor</button></div>
+      </div>
+      ${dataTable({
+        columns: [
+          { label: "Stand" }, { label: "Emprendedor" }, { label: "Correo" }, { label: "Teléfono" },
+          { label: "Productos", num: true }, { label: "Ventas", num: true }, { label: "Total USD", num: true },
+          { label: "Pago móvil" }, { label: "" }
+        ],
+        rows: state.entrepreneurs.map((item) => [
+          `<strong>${escapeHtml(item.standName)}</strong>`,
+          escapeHtml(item.owner),
+          escapeHtml(item.email),
+          escapeHtml(item.phone) || "—",
+          item.productCount,
+          item.salesCount,
+          `$ ${money(item.totalUsd)}`,
+          item.pagoMovilConfigured ? '<span class="pill in">Configurado</span>' : '<span class="pill out">Pendiente</span>',
+          `<button type="button" data-manage="${escapeHtml(item.standId)}">Gestionar</button>`
+        ]),
+        empty: "Aún no hay emprendedores. Se registran solos desde el inicio o puedes crearlos con el botón."
+      })}
     </section>`;
+}
+
+function newEntrepreneurModal() {
+  openModal({
+    title: "Crear emprendedor",
+    html: `
+      <form id="newEntrepreneurForm" class="form-grid">
+        <label>Nombre<input name="name" required maxlength="60"></label>
+        <label>Nombre del stand<input name="standName" required maxlength="60"></label>
+        <label>Teléfono (opcional)<input name="phone" type="tel" maxlength="30"></label>
+        <label>Correo<input name="email" type="email" required></label>
+        <label>Contraseña inicial (mínimo 6 caracteres)<input name="password" type="text" minlength="6" required autocomplete="off"></label>
+        <p class="small">El pago móvil lo configura el propio emprendedor al entrar.</p>
+        <div class="modal-actions">
+          <span class="spacer"></span>
+          <button type="button" class="ghost" data-close>Cancelar</button>
+          <button class="primary">Crear emprendedor</button>
+        </div>
+      </form>`,
+    onBind(body) {
+      body.querySelector("#newEntrepreneurForm").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        try {
+          state.entrepreneurs = await post("/api/entrepreneurs", Object.fromEntries(new FormData(event.currentTarget)));
+          await refreshSnapshot();
+          closeModal();
+          notify("Emprendedor creado.", "good");
+          render();
+        } catch (error) {
+          notify(error.message, "bad");
+        }
+      });
+    }
+  });
 }
 
 function managedEntrepreneurHtml() {
@@ -903,7 +1364,7 @@ function managedEntrepreneurHtml() {
   return `
     <section class="section card">
       <button type="button" class="ghost" data-manage="">← Volver a la lista</button>
-      <h2>${escapeHtml(item.standName)}</h2>
+      <h2 class="spaced-top">${escapeHtml(item.standName)}</h2>
       <div class="metrics">
         <div class="metric"><span class="small">Ventas</span><strong>${item.salesCount}</strong></div>
         <div class="metric"><span class="small">Total USD</span><strong>$ ${money(item.totalUsd)}</strong></div>
@@ -918,6 +1379,7 @@ function managedEntrepreneurHtml() {
         <label>Nombre del stand<input name="standName" value="${escapeHtml(item.standName)}" required maxlength="60"></label>
         <label>Teléfono<input name="phone" type="tel" value="${escapeHtml(item.phone)}" maxlength="30"></label>
         <label>Nueva contraseña (déjalo vacío para no cambiarla)<input name="password" type="text" minlength="6" autocomplete="off"></label>
+        <p class="small">Pago móvil: ${item.pagoMovilConfigured ? "ya configurado" : "pendiente"}. Lo gestiona el propio emprendedor desde su cuenta.</p>
         <button class="primary">Guardar datos</button>
       </form>
     </section>
@@ -928,18 +1390,41 @@ function managedEntrepreneurHtml() {
 }
 
 function organizerRateHtml() {
+  const data = state.rateData;
+  const info = data?.info || state.snapshot?.rateInfo;
+  const rate = info?.rate ?? state.snapshot?.rate ?? 0;
   return `
-    <section class="section card">
-      <h2>Tasa del día</h2>
-      <p class="small">Cuántos bolívares vale un dólar hoy. Todos los precios en Bs se calculan con este valor.</p>
+    <section class="section card rate-card">
+      <div class="kicker">TASA DEL DÍA</div>
+      <div class="rate-figure">Bs <strong>${money(rate)}</strong> <span>por USD</span></div>
+      <p class="small">Fuente: ${escapeHtml(info?.sourceName || "—")}${info?.date ? ` · día ${formatDay(info.date)}` : ""}${info?.apiUpdatedAt ? ` · publicada por la API el ${escapeHtml(formatDateTime(info.apiUpdatedAt))}` : ""}</p>
+      ${info?.stale ? `<div class="notice warn">Todavía no hay tasa de hoy; rige la última guardada${info.date ? ` (${formatDay(info.date)})` : ""}. Tráela de DolarApi o escríbela a mano.</div>` : ""}
+      <p class="small">Cuántos bolívares vale un dólar hoy. Todos los precios en Bs se calculan con este valor. Se carga sola al empezar el día desde DolarApi Venezuela (BCV); tú decides si la dejas o la ajustas.</p>
+      <div class="actions">
+        <button type="button" class="primary" id="refreshRateBtn">Traer la tasa de DolarApi</button>
+      </div>
+      <hr>
       <form id="rateForm" class="form-grid">
-        <label>Bs por USD<input id="rateInput" type="number" step="0.01" min="0.01" value="${inputNumber(state.snapshot?.rate || 100)}" required></label>
-        <button class="primary">Guardar tasa</button>
+        <label>O fíjala a mano (Bs por USD)<input id="rateInput" type="number" step="0.01" min="0.01" value="${inputNumber(rate)}" required></label>
+        <button>Guardar tasa manual</button>
       </form>
     </section>
     <section class="section card">
+      <h3>Historial de tasas</h3>
+      ${dataTable({
+        columns: [{ label: "Día" }, { label: "Tasa (Bs/USD)", num: true }, { label: "Fuente" }, { label: "Fijada" }],
+        rows: (data?.history || []).map((entry) => [
+          formatDay(entry.date),
+          money(entry.rate),
+          escapeHtml(entry.source === "dolarapi" ? "DolarApi (BCV)" : "Organizador"),
+          escapeHtml(formatDateTime(entry.setAt))
+        ]),
+        empty: "Aún no hay tasas guardadas."
+      })}
+    </section>
+    <section class="section card">
       <h3>Reiniciar demo</h3>
-      <p class="small">Borra ventas, productos y emprendedores registrados y vuelve a los datos de ejemplo. Los demás usuarios tendrán que iniciar sesión de nuevo.</p>
+      <p class="small">Borra ventas, productos y emprendedores registrados y vuelve a los datos de ejemplo. La tasa se conserva. Los demás usuarios tendrán que iniciar sesión de nuevo.</p>
       <button id="resetBtn" class="danger">Reiniciar demo</button>
     </section>
     ${demoPanel()}`;
@@ -955,9 +1440,18 @@ async function loadEntrepreneurs() {
   }
 }
 
+async function loadRates() {
+  try {
+    state.rateData = await api("/api/rates");
+  } catch {
+    state.rateData = null;
+  }
+}
+
 async function organizerView() {
   state.tab = state.tab || "closing";
   if (state.tab === "entrepreneurs" && effectiveOnline()) await loadEntrepreneurs();
+  if (state.tab === "rate" && effectiveOnline()) await loadRates();
 
   let body = "";
   if (state.tab === "closing") {
@@ -994,18 +1488,8 @@ async function organizerView() {
 
   if (state.tab === "closing") await loadClosing();
   if (state.tab === "entrepreneurs") {
-    bindInventory();
-    app.querySelector("#newEntrepreneurForm")?.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      try {
-        state.entrepreneurs = await post("/api/entrepreneurs", Object.fromEntries(new FormData(event.currentTarget)));
-        await refreshSnapshot();
-        notify("Emprendedor creado.", "good");
-        render();
-      } catch (error) {
-        notify(error.message, "bad");
-      }
-    });
+    app.querySelector("#newEntrepreneurBtn")?.addEventListener("click", newEntrepreneurModal);
+    if (state.managedStandId) bindInventory(state.managedStandId);
     app.querySelector("#editEntrepreneurForm")?.addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -1020,16 +1504,29 @@ async function organizerView() {
     });
   }
   if (state.tab === "rate") {
+    const applyRate = async (message) => {
+      await refreshSnapshot();
+      notify(message, "good");
+      render();
+    };
     app.querySelector("#rateForm").addEventListener("submit", async (event) => {
       event.preventDefault();
       try {
-        const result = await post("/api/rate", { rate: Number(app.querySelector("#rateInput").value) });
-        state.snapshot.rate = result.rate;
-        persist();
-        notify(`Tasa guardada: Bs ${money(result.rate)} por USD.`, "good");
-        render();
+        const { info } = await post("/api/rate", { rate: Number(app.querySelector("#rateInput").value) });
+        await applyRate(`Tasa guardada: Bs ${money(info.rate)} por USD.`);
       } catch (error) {
         notify(error.message, "bad");
+      }
+    });
+    const refresh = app.querySelector("#refreshRateBtn");
+    refresh.addEventListener("click", async () => {
+      refresh.disabled = true;
+      try {
+        const { info } = await post("/api/rate/refresh");
+        await applyRate(`Tasa de DolarApi: Bs ${money(info.rate)} por USD.`);
+      } catch (error) {
+        notify(error.message, "bad");
+        refresh.disabled = false;
       }
     });
     const reset = app.querySelector("#resetBtn");
@@ -1057,9 +1554,15 @@ function buyerCatalogView(standId) {
   const stand = state.snapshot?.stands?.find((item) => item.id === standId);
   const products = productsForStand(standId);
   app.innerHTML = `
-    <section class="section card">
-      <div class="kicker">CATÁLOGO</div>
-      <h2>${escapeHtml(stand?.name || "Stand IW")}</h2>
+    <section class="section card catalog-page">
+      <div class="catalog-head">
+        ${standMedia(stand, "head-media")}
+        <div>
+          <div class="kicker">CATÁLOGO</div>
+          <h2>${escapeHtml(stand?.name || "Stand IW")}</h2>
+          ${stand?.description ? `<p class="catalog-desc">${escapeHtml(stand.description)}</p>` : ""}
+        </div>
+      </div>
       <div class="products">
         ${products.map((product) => `
           <article class="product ${product.stock === 0 ? "soldout" : ""}">
@@ -1068,8 +1571,9 @@ function buyerCatalogView(standId) {
             <div class="stock">${product.stock === 0 ? "Agotado" : `Disponibles: ${product.stock}`}</div>
           </article>`).join("") || '<p class="small">Este stand aún no tiene productos.</p>'}
       </div>
-      <p class="small"><a href="/">Ir a la app de la feria</a></p>
+      <p class="small"><a href="/">← Ir a la app de la feria</a></p>
     </section>`;
+  bindMediaFallback();
 }
 
 /* ---------- arranque ---------- */
@@ -1107,6 +1611,7 @@ if ("serviceWorker" in navigator) {
 (async function start() {
   await refreshSnapshot();
   await validateSession();
+  await refreshStand();
   await refreshQuota();
   await syncQueue();
   await ensureOfflineBuffer();

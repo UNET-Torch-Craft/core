@@ -32,13 +32,24 @@ La promesa de producto es: **Tú vendes. El sistema recuerda lo demás.**
 
 ## Ejecutar
 
-Requiere Node.js 20+ y no instala dependencias.
+Requiere Node.js 20.12+ y un MongoDB local. Única dependencia: el driver `mongodb`.
 
 ```bash
+npm install
+cp .env.example .env     # opcional: los valores por defecto ya apuntan al Mongo local
+docker start lisamarah-mongo
 npm start
 ```
 
 Abrir `http://localhost:3000`.
+
+### Base de datos
+
+- Configuración en `core/.env` (ignorado por git; plantilla en `.env.example`): `MONGODB_URI` (por defecto `mongodb://127.0.0.1:27018`, el Mongo de Docker sin autenticación) y `MONGODB_DB` (`torch_craft`). El contenedor aloja bases de otros proyectos: este usa solo la suya.
+- Colecciones: `rates`, `users`, `sessions` (caducan solas), `stands`, `products`, `stockOrders`, `reservations`, `sales`. Índices únicos respaldan el correo y la referencia de pago móvil repetida.
+- El dominio sigue siendo puro sobre un estado en memoria; `db.js` lo carga al arrancar y guarda solo los documentos que cambian tras cada operación. Está pensado para **un solo proceso** (la demo en una laptop): no sirve para varias instancias a la vez.
+- Al primer arranque con la base vacía se cargan los datos de ejemplo. Si Mongo falla al guardar, la API responde 503 y lo pendiente se reintenta solo.
+- La tasa del día se carga al arrancar y cada 10 min si falta la de hoy, desde DolarApi Venezuela (BCV). El organizador puede traerla de nuevo o fijarla a mano; sin API rige la última guardada.
 
 Pruebas:
 

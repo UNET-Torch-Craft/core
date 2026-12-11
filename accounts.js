@@ -117,6 +117,8 @@ function listEntrepreneurs(state) {
         standName: stand?.name || "",
         owner: stand?.owner || user.name,
         phone: stand?.phone || "",
+        // El pago móvil lo gestiona el propio emprendedor; el organizador solo ve si ya lo configuró.
+        pagoMovilConfigured: Boolean(stand?.pagoMovil),
         productCount: products.length,
         salesCount: report?.salesCount || 0,
         totalUsd: report?.totalUsd || 0,
@@ -166,6 +168,7 @@ function demoAccounts() {
 }
 
 module.exports = {
+  SESSION_TTL_MS,
   registerEntrepreneur,
   updateEntrepreneur,
   listEntrepreneurs,
