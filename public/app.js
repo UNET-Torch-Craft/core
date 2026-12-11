@@ -246,6 +246,8 @@ async function checkout() {
 
   for (const item of items) {
     state.quota[item.productId] = Math.max(0, (state.quota[item.productId] || 0) - item.qty);
+    const product = state.snapshot?.products?.find((candidate) => candidate.id === item.productId);
+    if (product) product.stock = Math.max(0, Number(product.stock || 0) - item.qty);
   }
   state.queue.push(sale);
   state.history.unshift(sale);
