@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "check": "node --check server.js && node --check config.js && node --check db.js && node --check rates.js && node --check domain.js && node --check accounts.js && node --check public/app.js && node --check public/pdf.js && node --check public/sw.js",
-    "test": "node --test"
+    "test": "node --test",
+    "seed": "node scripts/seed-test-data.js"
   },
   "engines": {
     "node": ">=20.12"
