@@ -5,10 +5,13 @@
   "description": "Sistema offline-first para la feria de la Industrial Week · Hello World Cup 2026",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check domain.js && node --check public/app.js && node --check public/sw.js",
+    "check": "node --check server.js && node --check config.js && node --check db.js && node --check rates.js && node --check domain.js && node --check accounts.js && node --check public/app.js && node --check public/sw.js",
     "test": "node --test"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.12"
+  },
+  "dependencies": {
+    "mongodb": "^7.10.0"
   }
 }

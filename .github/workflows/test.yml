@@ -8,11 +8,20 @@ on:
 jobs:
   node-test:
     runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:8
+        ports:
+          - 27017:27017
+    env:
+      MONGODB_URI: mongodb://127.0.0.1:27017
+      MONGODB_DB: torch_craft_ci
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with:
           node-version: 22
+      - run: npm ci
       - run: npm run check
       - run: npm test
       - name: Smoke server and API
@@ -20,11 +29,11 @@ jobs:
           node server.js > /tmp/iw-feria.log 2>&1 &
           PID=$!
           trap "kill $PID" EXIT
-          for i in {1..20}; do
+          for i in {1..40}; do
             if curl --fail --silent http://127.0.0.1:3000/api/bootstrap > /tmp/bootstrap.json; then
               break
             fi
-            sleep 0.2
+            sleep 0.5
           done
           grep -q '"stands"' /tmp/bootstrap.json
           curl --fail --silent http://127.0.0.1:3000/ | grep -q 'IW Feria'
